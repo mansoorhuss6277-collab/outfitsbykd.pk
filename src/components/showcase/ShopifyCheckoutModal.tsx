@@ -463,6 +463,14 @@ export function ShopifyCheckoutModal({
         transaction_id: orderNumber,
         currency: 'PKR',
         value: finalTotal,
+        items: [
+          {
+            item_id: item.sku || item.product_id,
+            item_name: item.title,
+            price: item.price,
+            quantity: qty,
+          },
+        ],
       });
 
       saveRecentCustomerOrder({

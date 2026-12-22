@@ -492,6 +492,12 @@ export function CheckoutPage({ onOrderComplete }: { onOrderComplete: (order: any
         transaction_id: res.order.order_number,
         currency: 'PKR',
         value: res.order.total,
+        items: cart.map((i) => ({
+          item_id: i.sku || i.product_id,
+          item_name: i.title,
+          price: i.price,
+          quantity: i.quantity,
+        })),
       });
       clearCart();
       saveRecentCustomerOrder({
