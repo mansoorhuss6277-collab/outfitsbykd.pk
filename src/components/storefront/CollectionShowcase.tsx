@@ -1270,7 +1270,7 @@ export function CollectionShowcase({
     }
 
     // Desktop passive hover (no drag): pixel-accurate hit-testing parts neighbors cleanly with zero overlap
-    if (!supportsHover || e.pointerType !== 'mouse' || buyAnimPhase !== 'idle') return;
+    if (e.pointerType !== 'mouse' || buyAnimPhase !== 'idle') return;
     const hitIdx = hitTestRenderedSlot(e.clientX, true);
     const hitSlot = hitIdx >= 0 ? wheelSlots[hitIdx] : null;
     const prevKey = activeHoveredSlotRef.current;
@@ -2032,6 +2032,7 @@ export function CollectionShowcase({
                         ref={(el) => {
                           sideFaceRefs.current[slotKey] = el;
                         }}
+                        style={{ visibility: 'visible' }}
                         className="showcase-face flex items-center justify-center pointer-events-none"
                       >
                         <AutoFitGarmentFace

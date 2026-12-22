@@ -1,4 +1,10 @@
-import { DEFAULT_SHOWCASE_CONFIG, loadShowcaseConfig, loadShowcaseSideMap, resolveShowcaseSideImage } from '../_lib/catalog';
+import {
+  DEFAULT_SHOWCASE_CONFIG,
+  loadProductSideFallbackMap,
+  loadShowcaseConfig,
+  loadShowcaseSideMap,
+  resolveShowcaseSideImage,
+} from '../_lib/catalog';
 import { json, safeJsonParse, withErrorHandling } from '../_lib/http';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
 import type { PagesContext } from '../_lib/types';
@@ -30,13 +36,13 @@ function buildSeedShowcase() {
   };
 }
 
-function mapRow(r: any, sideMap: Record<string, string>) {
+function mapRow(r: any, sideMap: Record<string, string>, fallbackProductSide?: string | null) {
   return {
     id: r.key || `show-${r.id}`,
     name: r.title,
     frontImage: toShowcaseWebp(r.front_image),
     backImage: toShowcaseWebp(r.back_image || r.front_image),
-    sideImage: toShowcaseWebp(resolveShowcaseSideImage(r, sideMap)),
+    sideImage: toShowcaseWebp(resolveShowcaseSideImage(r, sideMap, fallbackProductSide)),
     price: Number(r.price || 0),
     salePrice:
       r.sale_price !== null && r.sale_price !== undefined && Number(r.sale_price) < Number(r.price)
@@ -60,7 +66,7 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
     const [showcaseRes, sideMap, config] = await Promise.all([
       db
         .from('showcase_items')
-        .select('id, key, title, front_image, back_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active, products(status, deleted_at)')
+        .select('id, key, title, front_image, back_image, side_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active, products(status, deleted_at, back_image)')
         .eq('is_active', 1)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true }),
@@ -72,21 +78,29 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
     if (!showcaseRes.error && Array.isArray(showcaseRes.data)) {
       rawRows = showcaseRes.data;
     } else {
-      // Fallback without embedded join in case of schema/relationship cache issues
-      const fallbackRes = await db
+      // Fallback without embedded join (and optional side_image retry for older schemas)
+      let fallbackRes: { data: any[] | null; error: any } = await db
         .from('showcase_items')
-        .select('id, key, title, front_image, back_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active')
+        .select('id, key, title, front_image, back_image, side_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active')
         .eq('is_active', 1)
         .order('sort_order', { ascending: true })
         .order('id', { ascending: true });
+      if (fallbackRes.error) {
+        fallbackRes = await db
+          .from('showcase_items')
+          .select('id, key, title, front_image, back_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active')
+          .eq('is_active', 1)
+          .order('sort_order', { ascending: true })
+          .order('id', { ascending: true });
+      }
       if (fallbackRes.error) {
         return json({ dresses: [], shoes: [], defaultCenterIndex: 0, config }, 200, NO_STORE_HEADERS, ctx.request);
       }
       const items = Array.isArray(fallbackRes.data) ? fallbackRes.data : [];
       const linkedIds = [...new Set(items.map((r: any) => Number(r.product_id || 0)).filter((id: number) => id > 0))];
-      const prodMap = new Map<number, { status?: string; deleted_at?: string | null }>();
+      const prodMap = new Map<number, { status?: string; deleted_at?: string | null; back_image?: string | null }>();
       if (linkedIds.length > 0) {
-        const prodRes = await db.from('products').select('id, status, deleted_at').in('id', linkedIds);
+        const prodRes = await db.from('products').select('id, status, deleted_at, back_image').in('id', linkedIds);
         if (!prodRes.error && Array.isArray(prodRes.data)) {
           for (const p of prodRes.data) prodMap.set(Number(p.id), p);
         }
@@ -102,11 +116,13 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       return r.products && r.products.status === 'active' && !r.products.deleted_at;
     });
 
+    const productSideFallbacks = await loadProductSideFallbackMap(ctx.env, validRows, sideMap);
+
     const dressRows = validRows.filter((r: any) => !String(r.key || '').startsWith('kd-shoe-')).slice(0, 15);
     const shoeRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-shoe-')).slice(0, 15);
 
-    const dresses = dressRows.map((r: any) => mapRow(r, sideMap));
-    const shoes = shoeRows.map((r: any) => mapRow(r, sideMap));
+    const dresses = dressRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
+    const shoes = shoeRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
     const centerIdx = dresses.findIndex((d) => d.isCenter);
 
     return json(

@@ -3,6 +3,8 @@ import {
   getAllSettings,
   hydrateProducts,
   INTERNAL_SECTION_TYPES,
+  isDistinctImageUrl,
+  loadProductSideFallbackMap,
   loadShowcaseConfig,
   loadShowcaseSideMap,
   resolveShowcaseSideImage,
@@ -10,7 +12,7 @@ import {
   saveShowcaseConfig,
   saveShowcaseSideMap,
 } from '../../_lib/catalog';
-import { buildClearCookie, buildSetCookie, corsHeaders, errorJson, json, readJsonBody, safeJsonParse, slugify, withErrorHandling } from '../../_lib/http';
+import { buildClearCookie, buildSetCookie, corsHeaders, errorJson, HttpError, json, readJsonBody, safeJsonParse, slugify, withErrorHandling } from '../../_lib/http';
 import {
   deleteStorageObject,
   getSupabaseAdmin,
@@ -669,6 +671,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
         title: d.name,
         front_image: d.frontImage,
         back_image: d.backImage || d.frontImage,
+        side_image: d.sideImage || '',
         price: d.price,
         sale_price: d.salePrice ?? null,
         fabric: d.fabric,
@@ -678,8 +681,11 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
         is_center: d.isDefaultCenter ? 1 : 0,
         sort_order: idx + 1,
       }));
-      const { data } = await db.from('showcase_items').insert(showRows).select('id');
-      inserted.showcase_items = data?.length || 0;
+      let insShow = await db.from('showcase_items').insert(showRows).select('id');
+      if (insShow.error && /side_image/i.test(insShow.error.message || '')) {
+        insShow = await db.from('showcase_items').insert(showRows.map(({ side_image: _s, ...rest }) => rest)).select('id');
+      }
+      inserted.showcase_items = insShow.data?.length || 0;
       const seedSides: Record<string, string> = {};
       for (const d of SEED_SHOWCASE_DRESSES) {
         if (d.id) seedSides[d.id] = d.sideImage || d.frontImage || '';
@@ -1267,17 +1273,23 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
           const nowIso = new Date().toISOString();
           for (const si of linkedItems) {
             const nextFront = patch.front_image !== undefined ? String(patch.front_image) : String(si.front_image || '');
-            const nextSide = patch.back_image !== undefined ? String(patch.back_image) : '';
-            await db
-              .from('showcase_items')
-              .update({
-                front_image: nextFront,
-                back_image: nextFront,
-                updated_at: nowIso,
-              })
-              .eq('id', si.id);
-            if (si.key && nextSide) {
-              sideUpdates[String(si.key)] = nextSide;
+            const rawNextSide = patch.back_image !== undefined ? String(patch.back_image || '').trim() : '';
+            const safeNextSide = isDistinctImageUrl(rawNextSide, nextFront) ? rawNextSide : '';
+            const updatePayload: Record<string, unknown> = {
+              front_image: nextFront,
+              back_image: nextFront,
+              updated_at: nowIso,
+            };
+            if (patch.back_image !== undefined) {
+              updatePayload.side_image = safeNextSide;
+            }
+            const updRes = await db.from('showcase_items').update(updatePayload).eq('id', si.id);
+            if (updRes.error && /side_image/i.test(updRes.error.message || '')) {
+              delete updatePayload.side_image;
+              await db.from('showcase_items').update(updatePayload).eq('id', si.id);
+            }
+            if (si.key && patch.back_image !== undefined) {
+              sideUpdates[String(si.key)] = safeNextSide;
             }
           }
           if (Object.keys(sideUpdates).length > 0) {
@@ -1303,17 +1315,22 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
   }
 
   // --- Showcase Manager ---
+  const hydrateShowcaseItems = async (rows: any[], sideMap: Record<string, string>) => {
+    const prodFallbacks = await loadProductSideFallbackMap(ctx.env, rows, sideMap);
+    return rows.map((r) => ({
+      ...r,
+      sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']),
+      side_image: resolveShowcaseSideImage(r, sideMap, prodFallbacks[Number(r.product_id || 0)]),
+    }));
+  };
+
   if (sub === 'showcase' && method === 'GET') {
     const [rows, sideMap, config] = await Promise.all([
       safeRows<any>(db.from('showcase_items').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true })),
       loadShowcaseSideMap(ctx.env),
       loadShowcaseConfig(ctx.env),
     ]);
-    const items = rows.map((r) => ({
-      ...r,
-      sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']),
-      side_image: resolveShowcaseSideImage(r, sideMap),
-    }));
+    const items = await hydrateShowcaseItems(rows, sideMap);
     return json({ items, config }, 200, { 'Cache-Control': 'no-store' }, ctx.request);
   }
 
@@ -1339,8 +1356,12 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const prod = await mustMaybe<any>(db.from('products').select('*').eq('id', pid).maybeSingle());
     if (!prod) return errorJson('Product not found.', 404, ctx.request);
     const [hydrated] = await hydrateProducts(ctx.env, [prod]);
-    const front = hydrated.images?.[0]?.url || prod.front_image || '';
-    const side = prod.back_image || hydrated.images?.[1]?.url || front;
+    const front = String(hydrated.images?.[0]?.url || prod.front_image || '').trim();
+    const candidateSides = [
+      String(prod.back_image || '').trim(),
+      ...((Array.isArray(hydrated.images) ? hydrated.images : []).slice(1).map((im: any) => String(im?.url || '').trim())),
+    ].filter(Boolean);
+    const side = candidateSides.find((u) => isDistinctImageUrl(u, front)) || '';
     const price = Number(hydrated.variants?.[0]?.compare_at_price || hydrated.variants?.[0]?.price || prod.price || 0);
     const salePrice = hydrated.variants?.[0]?.compare_at_price ? Number(hydrated.variants[0].price) : prod.sale_price ?? null;
     const defaultSizes = section === 'shoe' ? ['39', '40', '41', '42', '43', '44'] : ['S', 'M', 'L'];
@@ -1350,24 +1371,32 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const keyPrefix = section === 'shoe' ? 'kd-shoe-' : '';
 
     const newKey = `${keyPrefix}${baseSlug}-${Date.now().toString().slice(-4)}`;
-    await mustExec(
-      db.from('showcase_items').insert({
-        key: newKey,
-        product_id: prod.id,
-        title: prod.title,
-        front_image: front,
-        back_image: front,
-        price,
-        sale_price: salePrice,
-        fabric: prod.fabric || (section === 'shoe' ? 'Handcrafted Leather' : ''),
-        sizes: JSON.stringify(sizes),
-        description: prod.description || '',
-        is_active: 1,
-        is_center: 0,
-        sort_order: existingCount,
-      })
-    );
-    await saveShowcaseSideMap(ctx.env, { [newKey]: side });
+    const insertPayload: Record<string, unknown> = {
+      key: newKey,
+      product_id: prod.id,
+      title: prod.title,
+      front_image: front,
+      back_image: front,
+      side_image: side,
+      price,
+      sale_price: salePrice,
+      fabric: prod.fabric || (section === 'shoe' ? 'Handcrafted Leather' : ''),
+      sizes: JSON.stringify(sizes),
+      description: prod.description || '',
+      is_active: 1,
+      is_center: 0,
+      sort_order: existingCount,
+    };
+    const insRes = await db.from('showcase_items').insert(insertPayload);
+    if (insRes.error && /side_image/i.test(insRes.error.message || '')) {
+      delete insertPayload.side_image;
+      await mustExec(db.from('showcase_items').insert(insertPayload));
+    } else if (insRes.error) {
+      throw new HttpError(insRes.error.message, 500);
+    }
+    if (side) {
+      await saveShowcaseSideMap(ctx.env, { [newKey]: side });
+    }
     await db.from('products').update({ show_in_showcase: 1 }).eq('id', prod.id);
     const [rows, sideMap, config] = await Promise.all([
       safeRows<any>(db.from('showcase_items').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true })),
@@ -1377,7 +1406,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     return json(
       {
         ok: true,
-        items: rows.map((r) => ({ ...r, sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']), side_image: resolveShowcaseSideImage(r, sideMap) })),
+        items: await hydrateShowcaseItems(rows, sideMap),
         config,
       },
       201,
@@ -1393,9 +1422,12 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const itemKey = String(it.key || `look-${Date.now()}-${i}`);
-      if (it.side_image !== undefined) sideUpdates[itemKey] = String(it.side_image || it.front_image || '');
-      const frontImg = String(it.front_image || '');
-      const payload = {
+      const frontImg = String(it.front_image || '').trim();
+      const rawSideImg = it.side_image !== undefined ? String(it.side_image || '').trim() : undefined;
+      // Never poison side_image with front_image; keep empty string so fallbacks can resolve the real side photo
+      const safeSideImg = rawSideImg !== undefined ? (isDistinctImageUrl(rawSideImg, frontImg) ? rawSideImg : '') : undefined;
+      if (safeSideImg !== undefined) sideUpdates[itemKey] = safeSideImg;
+      const payload: Record<string, unknown> = {
         title: String(it.title || 'Untitled'),
         front_image: frontImg,
         back_image: frontImg,
@@ -1409,16 +1441,28 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
         is_center: it.is_center ? 1 : 0,
         updated_at: new Date().toISOString(),
       };
+      if (safeSideImg !== undefined) payload.side_image = safeSideImg;
       if (it.id && Number(it.id) > 0) {
-        await mustExec(db.from('showcase_items').update(payload).eq('id', Number(it.id)));
+        const updRes = await db.from('showcase_items').update(payload).eq('id', Number(it.id));
+        if (updRes.error && /side_image/i.test(updRes.error.message || '')) {
+          delete payload.side_image;
+          await mustExec(db.from('showcase_items').update(payload).eq('id', Number(it.id)));
+        } else if (updRes.error) {
+          throw new HttpError(updRes.error.message, 500);
+        }
       } else {
-        await mustExec(
-          db.from('showcase_items').insert({
-            ...payload,
-            key: itemKey,
-            product_id: it.product_id ? Number(it.product_id) : null,
-          })
-        );
+        const insertPayload: Record<string, unknown> = {
+          ...payload,
+          key: itemKey,
+          product_id: it.product_id ? Number(it.product_id) : null,
+        };
+        const insRes = await db.from('showcase_items').insert(insertPayload);
+        if (insRes.error && /side_image/i.test(insRes.error.message || '')) {
+          delete insertPayload.side_image;
+          await mustExec(db.from('showcase_items').insert(insertPayload));
+        } else if (insRes.error) {
+          throw new HttpError(insRes.error.message, 500);
+        }
       }
     }
     if (Object.keys(sideUpdates).length > 0) await saveShowcaseSideMap(ctx.env, sideUpdates);
@@ -1434,7 +1478,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     return json(
       {
         ok: true,
-        items: updated.map((r) => ({ ...r, sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']), side_image: resolveShowcaseSideImage(r, sideMap) })),
+        items: await hydrateShowcaseItems(updated, sideMap),
         config,
       },
       200,

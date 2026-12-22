@@ -135,7 +135,7 @@ export function AdminShowcaseManager({
           id: it.key || `show-${it.id}`,
           productId: it.product_id ?? null,
           name: it.title,
-          sideImage: it.side_image || it.front_image,
+          sideImage: it.side_image || '',
           frontImage: it.front_image,
           backImage: it.front_image,
           price: Number(it.price || 0),
@@ -369,10 +369,15 @@ export function AdminShowcaseManager({
       return;
     }
 
+    const cleanSide = String(editingLook.side_image || '').trim();
+    const cleanFront = String(editingLook.front_image || '').trim();
+    const sideDiffersFromFront = Boolean(cleanSide && cleanSide.split('?')[0] !== cleanFront.split('?')[0]);
+
     const cleanLook: AdminShowcaseItem = {
       ...editingLook,
-      back_image: editingLook.front_image,
-      side_image: editingLook.side_image || editingLook.front_image,
+      front_image: cleanFront,
+      back_image: cleanFront,
+      side_image: sideDiffersFromFront ? cleanSide : '',
     };
 
     const existsIdx = items.findIndex((it) => it.id === cleanLook.id && cleanLook.id > 0);
@@ -934,13 +939,19 @@ export function AdminShowcaseManager({
                     </span>
                     <span className="text-[10px] text-[#6B7280]">Shown normally on rail</span>
                   </div>
-                  {editingLook.side_image && <AdminBadge tone="success">Ready</AdminBadge>}
+                  {editingLook.side_image &&
+                  editingLook.side_image.split('?')[0] !== (editingLook.front_image || '').split('?')[0] ? (
+                    <AdminBadge tone="success">Ready</AdminBadge>
+                  ) : editingLook.side_image ? (
+                    <AdminBadge tone="warning">Same as Front</AdminBadge>
+                  ) : null}
                 </div>
                 <div className="h-36 w-full rounded-lg border border-[#E8E8E8] bg-white flex items-center justify-center overflow-hidden p-2">
-                  {editingLook.side_image ? (
+                  {editingLook.side_image &&
+                  editingLook.side_image.split('?')[0] !== (editingLook.front_image || '').split('?')[0] ? (
                     <img src={editingLook.side_image} alt="Side" className="h-full w-full object-contain" />
                   ) : (
-                    <span className="text-[11px] text-[#6B7280] text-center">PNG/WebP cutout</span>
+                    <span className="text-[11px] text-[#6B7280] text-center">Upload separate side PNG/WebP cutout</span>
                   )}
                 </div>
                 {sideTransparencyWarn && <p className="text-[10px] text-[#6B7280]">Transparent PNG/WebP recommended.</p>}
