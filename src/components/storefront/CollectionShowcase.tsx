@@ -91,6 +91,13 @@ function resolveAssetUrl(src: string | undefined, fallbackSrc?: string): string 
   return s.replace(/(\/src\/assets\/images\/(?:cutout_[a-z_]+|shoe_[a-z_]+_cutout))\.png(\?.*)?$/i, '$1.webp$2');
 }
 
+function isDistinctAssetUrl(candidate: string | undefined, front: string): boolean {
+  const c = String(candidate || '').trim();
+  if (!c) return false;
+  if (!front) return true;
+  return c.split('#')[0].split('?')[0].trim() !== front.split('#')[0].split('?')[0].trim();
+}
+
 function hashDressKey(key: string): number {
   let h = 0;
   for (let i = 0; i < key.length; i++) {
@@ -262,8 +269,14 @@ export function CollectionShowcase({
     const rawList = dressesProp !== undefined ? dressesProp : liveDresses;
     return rawList.map((d) => {
       const front = resolveAssetUrl(d.frontImage);
-      const back = resolveAssetUrl(d.backImage, front);
-      const side = resolveAssetUrl(d.sideImage, front);
+      const rawBack = d.backImage ? resolveAssetUrl(d.backImage) : '';
+      const rawSide = d.sideImage ? resolveAssetUrl(d.sideImage) : '';
+      const side = isDistinctAssetUrl(rawSide, front)
+        ? rawSide
+        : isDistinctAssetUrl(rawBack, front)
+        ? rawBack
+        : rawSide || front;
+      const back = rawBack || front;
       const salePrice =
         d.salePrice !== undefined && d.salePrice !== null && Number(d.salePrice) < Number(d.price)
           ? Number(d.salePrice)
@@ -577,6 +590,7 @@ export function CollectionShowcase({
   const detailsOpenRef = useRef<boolean>(false);
   detailsOpenRef.current = detailsOpen;
   const didDragRef = useRef(false);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const physRef = useRef<{
     x: number;
@@ -841,9 +855,14 @@ export function CollectionShowcase({
       } else if (innerEl && sideFaceEl && frontFaceEl) {
         if (reduced) {
           innerEl.style.transform = 'rotateY(0deg)';
-          sideFaceEl.style.visibility = p < 0.5 ? 'visible' : 'hidden';
+          const showFront = p >= 0.5;
+          sideFaceEl.style.visibility = showFront ? 'hidden' : 'visible';
+          sideFaceEl.style.opacity = showFront ? '0' : '1';
+          sideFaceEl.style.zIndex = showFront ? '1' : '2';
           sideFaceEl.style.transform = `scaleX(${sideScaleX.toFixed(3)})`;
-          frontFaceEl.style.visibility = p < 0.5 ? 'hidden' : 'visible';
+          frontFaceEl.style.visibility = showFront ? 'visible' : 'hidden';
+          frontFaceEl.style.opacity = showFront ? '1' : '0';
+          frontFaceEl.style.zIndex = showFront ? '2' : '1';
           frontFaceEl.style.transform = 'scaleX(1)';
         } else if (p < 0.5) {
           const halfT = p / 0.5;
@@ -851,15 +870,23 @@ export function CollectionShowcase({
           const sxFace = sideScaleX + (0.86 - sideScaleX) * halfT;
           innerEl.style.transform = `rotateY(${deg.toFixed(2)}deg)`;
           sideFaceEl.style.visibility = 'visible';
+          sideFaceEl.style.opacity = '1';
+          sideFaceEl.style.zIndex = '2';
           sideFaceEl.style.transform = `scaleX(${sxFace.toFixed(3)})`;
           frontFaceEl.style.visibility = 'hidden';
+          frontFaceEl.style.opacity = '0';
+          frontFaceEl.style.zIndex = '1';
         } else {
           const halfT = (p - 0.5) / 0.5;
           const deg = -(1 - halfT) * 90 + bendYawDeg;
           const sxFace = 0.88 + 0.12 * halfT;
           innerEl.style.transform = `rotateY(${deg.toFixed(2)}deg)`;
           sideFaceEl.style.visibility = 'hidden';
+          sideFaceEl.style.opacity = '0';
+          sideFaceEl.style.zIndex = '1';
           frontFaceEl.style.visibility = 'visible';
+          frontFaceEl.style.opacity = '1';
+          frontFaceEl.style.zIndex = '2';
           frontFaceEl.style.transform = `scaleX(${sxFace.toFixed(3)})`;
         }
       }
@@ -949,7 +976,7 @@ export function CollectionShowcase({
         physRef.current.rafId = null;
       }
     };
-  }, [prefersReducedMotion, wakeRaf]);
+  }, [prefersReducedMotion, wakeRaf, loading, total]);
 
   const setItemTurnTarget = useCallback(
     (slotKey: string, nextTargetP: number) => {
@@ -1015,11 +1042,11 @@ export function CollectionShowcase({
     return () => window.removeEventListener('resize', measure);
   }, [loading, total]);
 
-  // Repaint cleanly on geometry/state changes
+  // Repaint cleanly on geometry/state/data changes
   useEffect(() => {
     if (total === 0 || stageWidth <= 0) return;
     renderFrame(performance.now());
-  }, [total, stageWidth, rackLayout, renderFrame, removedFromHanger, buyAnimPhase]);
+  }, [total, stageWidth, rackLayout, renderFrame, removedFromHanger, buyAnimPhase, wheelSlots]);
 
   // Open a specific garment in place (closes any previously opened garment, NO rack movement)
   const focusDressInPlace = useCallback(
@@ -1182,6 +1209,7 @@ export function CollectionShowcase({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    lastPointerTypeRef.current = e.pointerType || 'mouse';
     if (buyAnimPhase !== 'idle' || total === 0) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
@@ -1207,6 +1235,7 @@ export function CollectionShowcase({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    lastPointerTypeRef.current = e.pointerType || 'mouse';
     const drag = dragRef.current;
     const now = performance.now();
 
@@ -1383,8 +1412,10 @@ export function CollectionShowcase({
     }
     setHasInteracted(true);
 
-    // Mobile: first tap opens front view (parts neighbors, closes previous); second tap opens details drawer
-    if (!supportsHover && touchActiveKey !== slotKey) {
+    // Mobile / touch: first tap opens front view (parts neighbors, closes previous); second tap opens details drawer
+    const isTouchInteraction = lastPointerTypeRef.current !== 'mouse' || !supportsHover;
+    const isMouseOpenedOnHover = lastPointerTypeRef.current === 'mouse' && activeHoveredSlotRef.current === slotKey;
+    if (isTouchInteraction && !isMouseOpenedOnHover && touchActiveKey !== slotKey) {
       if (touchActiveKey) setItemTurnTarget(touchActiveKey, 0);
       touchActiveKeyRef.current = slotKey;
       setTouchActiveKey(slotKey);
@@ -1977,8 +2008,12 @@ export function CollectionShowcase({
           const { slotKey, dress, dressIdx } = slot;
           const isEmptyHanger =
             removedFromHanger && (buyingSlotKey ? buyingSlotKey === slotKey : buyingDressId === dress.id);
-          const sideSrc = dress.sideImage || dress.frontImage;
           const frontSrc = dress.frontImage;
+          const sideSrc = isDistinctAssetUrl(dress.sideImage, frontSrc)
+            ? dress.sideImage!
+            : isDistinctAssetUrl(dress.backImage, frontSrc)
+            ? dress.backImage!
+            : dress.sideImage || frontSrc;
 
           return (
             <div
@@ -2032,7 +2067,7 @@ export function CollectionShowcase({
                         ref={(el) => {
                           sideFaceRefs.current[slotKey] = el;
                         }}
-                        style={{ visibility: 'visible' }}
+                        style={{ visibility: 'visible', opacity: 1, zIndex: 2 }}
                         className="showcase-face flex items-center justify-center pointer-events-none"
                       >
                         <AutoFitGarmentFace
@@ -2053,7 +2088,7 @@ export function CollectionShowcase({
                         ref={(el) => {
                           frontFaceRefs.current[slotKey] = el;
                         }}
-                        style={{ visibility: 'hidden' }}
+                        style={{ visibility: 'hidden', opacity: 0, zIndex: 1 }}
                         className="showcase-face flex items-center justify-center pointer-events-none"
                       >
                         <AutoFitGarmentFace

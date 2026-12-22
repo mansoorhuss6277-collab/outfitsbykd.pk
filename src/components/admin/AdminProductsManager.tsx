@@ -116,7 +116,12 @@ function productToFormState(p: Product): ProductFormState {
       : Array.from(new Set(p.variants.map((v) => String(v.option1 || '').trim()).filter(Boolean)));
 
   const frontImg = p.images[0]?.url || '';
-  const sideImg = p.side_image || p.back_image || p.images[1]?.url || '';
+  const frontBase = frontImg.split('#')[0].split('?')[0].trim();
+  const sideCandidates = [p.side_image, p.back_image, ...p.images.slice(1).map((im) => im.url)]
+    .map((u) => String(u || '').trim())
+    .filter(Boolean);
+  const sideImg =
+    sideCandidates.find((u) => !frontBase || u.split('#')[0].split('?')[0].trim() !== frontBase) || '';
   const gallerySet = p.images.map((im) => im.url).filter((u) => u && u !== frontImg && u !== sideImg);
 
   return {
@@ -592,6 +597,7 @@ export function AdminProductsManager({
       }
       setInitialFormSnapshot(JSON.stringify(form));
       setModalOpen(false);
+      window.dispatchEvent(new Event('obkd:showcase-updated'));
       showToast('Saved successfully', 'success');
       await onRefresh();
     } catch (err: any) {
@@ -1473,7 +1479,14 @@ export function AdminProductsManager({
                     }}
                   >
                     {/* SIDE FACE (default visible on rail) */}
-                    <div className="showcase-face showcase-face-front absolute inset-0 flex items-center justify-center">
+                    <div
+                      className="showcase-face showcase-face-front absolute inset-0 flex items-center justify-center"
+                      style={{
+                        visibility: previewFront ? 'hidden' : 'visible',
+                        opacity: previewFront ? 0 : 1,
+                        zIndex: previewFront ? 1 : 2,
+                      }}
+                    >
                       {form.sideImage || form.frontImage ? (
                         <img
                           src={form.sideImage || form.frontImage}
@@ -1489,7 +1502,14 @@ export function AdminProductsManager({
                     </div>
 
                     {/* FRONT FACE (revealed on tap / arrow) */}
-                    <div className="showcase-face showcase-face-back absolute inset-0 flex items-center justify-center">
+                    <div
+                      className="showcase-face showcase-face-back absolute inset-0 flex items-center justify-center"
+                      style={{
+                        visibility: previewFront ? 'visible' : 'hidden',
+                        opacity: previewFront ? 1 : 0,
+                        zIndex: previewFront ? 2 : 1,
+                      }}
+                    >
                       {form.frontImage || form.sideImage ? (
                         <img
                           src={form.frontImage || form.sideImage}

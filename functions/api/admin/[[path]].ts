@@ -688,7 +688,9 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       inserted.showcase_items = insShow.data?.length || 0;
       const seedSides: Record<string, string> = {};
       for (const d of SEED_SHOWCASE_DRESSES) {
-        if (d.id) seedSides[d.id] = d.sideImage || d.frontImage || '';
+        if (d.id && isDistinctImageUrl(d.sideImage, d.frontImage)) {
+          seedSides[d.id] = d.sideImage || '';
+        }
       }
       if (Object.keys(seedSides).length > 0) await saveShowcaseSideMap(ctx.env, seedSides);
     }

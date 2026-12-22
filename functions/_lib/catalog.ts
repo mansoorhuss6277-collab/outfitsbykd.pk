@@ -233,12 +233,16 @@ function normalizeImgUrl(url: unknown): string {
   return typeof url === 'string' ? url.trim() : '';
 }
 
+function stripUrlQueryAndHash(url: string): string {
+  return url.split('#')[0].split('?')[0].trim();
+}
+
 export function isDistinctImageUrl(candidate: unknown, front: unknown): boolean {
   const c = normalizeImgUrl(candidate);
   const f = normalizeImgUrl(front);
   if (!c) return false;
   if (!f) return true;
-  return c.split('?')[0] !== f.split('?')[0];
+  return stripUrlQueryAndHash(c) !== stripUrlQueryAndHash(f);
 }
 
 export async function loadProductSideFallbackMap(
