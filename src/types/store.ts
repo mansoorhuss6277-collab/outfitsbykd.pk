@@ -79,6 +79,8 @@ export interface HeroSlide {
   fit: 'cover' | 'contain';
   focalX: number;
   focalY: number;
+  mobileFocalX?: number;
+  mobileFocalY?: number;
   overlayColor: string;
   overlayOpacity: number;
   eyebrow: string;
@@ -452,4 +454,8 @@ export interface ShowcaseConfig {
   shoeEyebrow: string;
   shoeHeading: string;
   shoeSubtitle: string;
+  rotateEyebrow?: string;
+  rotateHeading?: string;
+  rotateSubtitle?: string;
+  rotateEffectsEnabled?: boolean;
 }

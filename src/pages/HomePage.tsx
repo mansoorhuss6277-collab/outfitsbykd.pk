@@ -8,6 +8,7 @@ import { buildImageSrcSet, optimizeImageUrl } from '../utils/imageOptimize';
 import { Button, ProductCard, ProductCardSkeleton, ProductImage, RatingStars, Skeleton, Tabs, isBagKeyword, isFootwearImageUrl, isFootwearKeyword, resolveCleanProductImageUrl } from '../components/ui/DesignSystem';
 import { CollectionShowcase } from '../components/storefront/CollectionShowcase';
 import { ShoeShowcase3D } from '../components/showcase/ShoeShowcase3D';
+import { RotateCardsShowcase } from '../components/showcase/RotateCardsShowcase';
 import type { BlogPost, HeroSlide, HomepageSection, Product, Review } from '../types/store';
 
 function RevealSection({ children, className = '' }: { children: React.ReactNode; className?: string }) {
@@ -219,7 +220,11 @@ function HeroBannerSlider({ section, navigate }: { section: HomepageSection; nav
             decoding={isFirstInitial ? 'sync' : 'async'}
             fetchPriority={isFirstInitial ? 'high' : 'auto'}
             referrerPolicy="no-referrer"
-            style={slide.fit === 'cover' ? { objectPosition: `${slide.focalX}% ${slide.focalY}%` } : undefined}
+            style={
+              slide.fit === 'cover'
+                ? { objectPosition: `${slide.mobileFocalX ?? slide.focalX}% ${slide.mobileFocalY ?? slide.focalY}%` }
+                : undefined
+            }
             className={`block md:hidden absolute inset-0 h-full w-full ${role === 'static' ? 'hero-slow-zoom ' : ''}${
               slide.fit === 'contain' ? 'object-contain bg-[#F7F7F8]' : 'object-cover'
             }`}
@@ -592,6 +597,9 @@ export function HomePage() {
                 <CollectionShowcase embedded />
                 <div className="mt-2 md:mt-4">
                   <ShoeShowcase3D />
+                </div>
+                <div className="mt-2 md:mt-4">
+                  <RotateCardsShowcase />
                 </div>
               </div>
             );

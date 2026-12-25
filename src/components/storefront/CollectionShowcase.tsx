@@ -573,12 +573,53 @@ export function CollectionShowcase({
   const showcaseRootRef = useRef<HTMLElement | null>(null);
   const inViewRef = useRef(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const [clothesEntered, setClothesEntered] = useState<boolean>(previewMode);
   const slotRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const outerRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const innerRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const sideFaceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const frontFaceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const bagAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  // Fast overlapping diagonal hanger drop-in when scrolled into view
+  useEffect(() => {
+    if (previewMode) {
+      setClothesEntered(true);
+      return;
+    }
+    const el = stageRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setClothesEntered(true);
+      return;
+    }
+    let rafId: number | undefined;
+    let visible = false;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.22) {
+            if (!visible) {
+              visible = true;
+              if (rafId) window.cancelAnimationFrame(rafId);
+              rafId = window.requestAnimationFrame(() => setClothesEntered(true));
+            }
+          } else if (!entry.isIntersecting || entry.intersectionRatio <= 0.03) {
+            if (visible || entry.boundingClientRect.top > window.innerHeight * 0.9 || entry.boundingClientRect.bottom < 0) {
+              visible = false;
+              if (rafId) window.cancelAnimationFrame(rafId);
+              setClothesEntered(false);
+            }
+          }
+        }
+      },
+      { threshold: [0, 0.03, 0.22, 0.5], rootMargin: '0px' }
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [previewMode, total]);
 
   const turnStatesRef = useRef<Record<string, TurnState>>({});
   const swingStatesRef = useRef<Record<string, { angle: number; vel: number }>>({});
@@ -2046,68 +2087,82 @@ export function CollectionShowcase({
                 className="showcase-outer-3d pointer-events-none relative h-full w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937]/70"
               >
                 <div
-                  ref={(el) => {
-                    innerRefs.current[slotKey] = el;
-                  }}
-                  className="showcase-inner-3d relative h-full w-full"
+                  className={`h-full w-full ${
+                    previewMode ? '' : clothesEntered ? 'clothes-drop-active' : 'clothes-drop-hidden'
+                  }`}
+                  style={
+                    previewMode
+                      ? undefined
+                      : {
+                          transformOrigin: `50% ${hookOffsetY}px`,
+                          animationDelay: clothesEntered ? `${Math.min(dressIdx, 12) * 55}ms` : undefined,
+                        }
+                  }
                 >
-                  {isEmptyHanger ? (
-                    <div className="showcase-face flex items-center justify-center pointer-events-none">
-                      <img
-                        src={EMPTY_HANGER_URL}
-                        alt="Empty wooden hanger"
-                        draggable={false}
-                        style={{ filter: DRESS_DROP_SHADOW }}
-                        className="h-full w-full object-contain select-none pointer-events-none"
-                      />
-                    </div>
-                  ) : (
-                    <>
-                      <div
-                        ref={(el) => {
-                          sideFaceRefs.current[slotKey] = el;
-                        }}
-                        style={{ visibility: 'visible', opacity: 1, zIndex: 2 }}
-                        className="showcase-face flex items-center justify-center pointer-events-none"
-                      >
-                        <AutoFitGarmentFace
-                          productId={dress.id}
-                          name={dress.name}
-                          view="side"
-                          src={sideSrc}
-                          frontSrc={frontSrc}
-                          cardWidth={cardWidth}
-                          cardHeight={cardHeight}
-                          hookOffsetY={hookOffsetY}
-                          eager
-                          fetchPriority={Math.abs(dressIdx - computedInitialIdx) <= 2 ? 'high' : 'auto'}
-                          dropShadow={DRESS_DROP_SHADOW}
+                  <div
+                    ref={(el) => {
+                      innerRefs.current[slotKey] = el;
+                    }}
+                    className="showcase-inner-3d relative h-full w-full"
+                  >
+                    {isEmptyHanger ? (
+                      <div className="showcase-face flex items-center justify-center pointer-events-none">
+                        <img
+                          src={EMPTY_HANGER_URL}
+                          alt="Empty wooden hanger"
+                          draggable={false}
+                          style={{ filter: DRESS_DROP_SHADOW }}
+                          className="h-full w-full object-contain select-none pointer-events-none"
                         />
                       </div>
-                      <div
-                        ref={(el) => {
-                          frontFaceRefs.current[slotKey] = el;
-                        }}
-                        style={{ visibility: 'hidden', opacity: 0, zIndex: 1 }}
-                        className="showcase-face flex items-center justify-center pointer-events-none"
-                      >
-                        <AutoFitGarmentFace
-                          productId={dress.id}
-                          name={dress.name}
-                          view="front"
-                          src={frontSrc}
-                          frontSrc={frontSrc}
-                          cardWidth={cardWidth}
-                          cardHeight={cardHeight}
-                          hookOffsetY={hookOffsetY}
-                          eager
-                          fetchPriority={hoveredDressIdx === dressIdx || touchActiveKey === slotKey ? 'high' : 'auto'}
-                          shouldLoad
-                          dropShadow={DRESS_DROP_SHADOW}
-                        />
-                      </div>
-                    </>
-                  )}
+                    ) : (
+                      <>
+                        <div
+                          ref={(el) => {
+                            sideFaceRefs.current[slotKey] = el;
+                          }}
+                          style={{ visibility: 'visible', opacity: 1, zIndex: 2 }}
+                          className="showcase-face flex items-center justify-center pointer-events-none"
+                        >
+                          <AutoFitGarmentFace
+                            productId={dress.id}
+                            name={dress.name}
+                            view="side"
+                            src={sideSrc}
+                            frontSrc={frontSrc}
+                            cardWidth={cardWidth}
+                            cardHeight={cardHeight}
+                            hookOffsetY={hookOffsetY}
+                            eager
+                            fetchPriority={Math.abs(dressIdx - computedInitialIdx) <= 2 ? 'high' : 'auto'}
+                            dropShadow={DRESS_DROP_SHADOW}
+                          />
+                        </div>
+                        <div
+                          ref={(el) => {
+                            frontFaceRefs.current[slotKey] = el;
+                          }}
+                          style={{ visibility: 'hidden', opacity: 0, zIndex: 1 }}
+                          className="showcase-face flex items-center justify-center pointer-events-none"
+                        >
+                          <AutoFitGarmentFace
+                            productId={dress.id}
+                            name={dress.name}
+                            view="front"
+                            src={frontSrc}
+                            frontSrc={frontSrc}
+                            cardWidth={cardWidth}
+                            cardHeight={cardHeight}
+                            hookOffsetY={hookOffsetY}
+                            eager
+                            fetchPriority={hoveredDressIdx === dressIdx || touchActiveKey === slotKey ? 'high' : 'auto'}
+                            shouldLoad
+                            dropShadow={DRESS_DROP_SHADOW}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

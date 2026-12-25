@@ -1345,15 +1345,19 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       shoeEyebrow: body.shoeEyebrow,
       shoeHeading: body.shoeHeading,
       shoeSubtitle: body.shoeSubtitle,
+      rotateEyebrow: body.rotateEyebrow,
+      rotateHeading: body.rotateHeading,
+      rotateSubtitle: body.rotateSubtitle,
+      rotateEffectsEnabled: body.rotateEffectsEnabled,
     });
     await recordAudit(ctx.env, staff, 'update_showcase_config', 'showcase', 'config');
     return json({ ok: true, config }, 200, {}, ctx.request);
   }
 
   if (sub === 'showcase/add-product' && method === 'POST') {
-    const body = await readJsonBody<{ product_id?: number; section?: 'dress' | 'shoe' }>(ctx.request);
+    const body = await readJsonBody<{ product_id?: number; section?: 'dress' | 'shoe' | 'rotate' }>(ctx.request);
     const pid = Number(body.product_id || 0);
-    const section = body.section === 'shoe' ? 'shoe' : 'dress';
+    const section = body.section === 'shoe' ? 'shoe' : body.section === 'rotate' ? 'rotate' : 'dress';
     if (!pid) return errorJson('Product ID is required.', 400, ctx.request);
     const prod = await mustMaybe<any>(db.from('products').select('*').eq('id', pid).maybeSingle());
     if (!prod) return errorJson('Product not found.', 404, ctx.request);
@@ -1366,11 +1370,11 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const side = candidateSides.find((u) => isDistinctImageUrl(u, front)) || '';
     const price = Number(hydrated.variants?.[0]?.compare_at_price || hydrated.variants?.[0]?.price || prod.price || 0);
     const salePrice = hydrated.variants?.[0]?.compare_at_price ? Number(hydrated.variants[0].price) : prod.sale_price ?? null;
-    const defaultSizes = section === 'shoe' ? ['39', '40', '41', '42', '43', '44'] : ['S', 'M', 'L'];
+    const defaultSizes = section === 'shoe' ? ['39', '40', '41', '42', '43', '44'] : section === 'rotate' ? ['S', 'M', 'L', 'XL'] : ['S', 'M', 'L'];
     const sizes = hydrated.options?.[0]?.values?.length ? hydrated.options[0].values : (Array.isArray(prod.sizes) && prod.sizes.length ? prod.sizes : defaultSizes);
     const existingCount = (await safeRows<any>(db.from('showcase_items').select('id'))).length;
-    const baseSlug = slugify(prod.slug || prod.title || (section === 'shoe' ? 'shoe' : 'look'));
-    const keyPrefix = section === 'shoe' ? 'kd-shoe-' : '';
+    const baseSlug = slugify(prod.slug || prod.title || (section === 'shoe' ? 'shoe' : section === 'rotate' ? 'hoodie' : 'look'));
+    const keyPrefix = section === 'shoe' ? 'kd-shoe-' : section === 'rotate' ? 'kd-rotate-' : '';
 
     const newKey = `${keyPrefix}${baseSlug}-${Date.now().toString().slice(-4)}`;
     const insertPayload: Record<string, unknown> = {

@@ -31,6 +31,7 @@ function buildSeedShowcase() {
       isCenter: Boolean(d.isDefaultCenter),
     })),
     shoes: [],
+    rotateCards: [],
     defaultCenterIndex: centerIdx >= 0 ? centerIdx : Math.min(3, Math.max(0, SEED_SHOWCASE_DRESSES.length - 1)),
     config: { ...DEFAULT_SHOWCASE_CONFIG },
   };
@@ -94,7 +95,7 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
           .order('id', { ascending: true });
       }
       if (fallbackRes.error) {
-        return json({ dresses: [], shoes: [], defaultCenterIndex: 0, config }, 200, NO_STORE_HEADERS, ctx.request);
+        return json({ dresses: [], shoes: [], rotateCards: [], defaultCenterIndex: 0, config }, 200, NO_STORE_HEADERS, ctx.request);
       }
       const items = Array.isArray(fallbackRes.data) ? fallbackRes.data : [];
       const linkedIds = [...new Set(items.map((r: any) => Number(r.product_id || 0)).filter((id: number) => id > 0))];
@@ -118,17 +119,25 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
 
     const productSideFallbacks = await loadProductSideFallbackMap(ctx.env, validRows, sideMap);
 
-    const dressRows = validRows.filter((r: any) => !String(r.key || '').startsWith('kd-shoe-')).slice(0, 15);
+    const dressRows = validRows
+      .filter((r: any) => {
+        const key = String(r.key || '');
+        return !key.startsWith('kd-shoe-') && !key.startsWith('kd-rotate-');
+      })
+      .slice(0, 15);
     const shoeRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-shoe-')).slice(0, 15);
+    const rotateRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-rotate-')).slice(0, 15);
 
     const dresses = dressRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
     const shoes = shoeRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
+    const rotateCards = rotateRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
     const centerIdx = dresses.findIndex((d) => d.isCenter);
 
     return json(
       {
         dresses,
         shoes,
+        rotateCards,
         defaultCenterIndex: centerIdx >= 0 ? centerIdx : Math.min(3, Math.max(0, dresses.length - 1)),
         config,
       },
@@ -137,6 +146,6 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json({ dresses: [], shoes: [], defaultCenterIndex: 0, config: { ...DEFAULT_SHOWCASE_CONFIG } }, 200, NO_STORE_HEADERS, ctx.request);
+    return json({ dresses: [], shoes: [], rotateCards: [], defaultCenterIndex: 0, config: { ...DEFAULT_SHOWCASE_CONFIG } }, 200, NO_STORE_HEADERS, ctx.request);
   }
 });
