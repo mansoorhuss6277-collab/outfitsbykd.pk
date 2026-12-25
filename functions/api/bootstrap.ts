@@ -1,5 +1,5 @@
 import { attachCustomer } from '../_lib/auth';
-import { getAllSettings, INTERNAL_SECTION_TYPES } from '../_lib/catalog';
+import { INTERNAL_SECTION_TYPES } from '../_lib/catalog';
 import { json, safeJsonParse, withErrorHandling } from '../_lib/http';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
 import type { PagesContext } from '../_lib/types';
@@ -56,9 +56,8 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
 
   try {
     const db = getSupabaseAdmin(ctx.env);
-    const [settingsKvRes, siteSettingsRes, sectionsRes, menusRes, menuItemsRes, collectionsRes, zonesRes, customer] =
+    const [siteSettingsRes, sectionsRes, menusRes, menuItemsRes, collectionsRes, zonesRes, customer] =
       await Promise.all([
-        getAllSettings(ctx.env).catch(() => ({} as Record<string, string>)),
         db.from('site_settings').select('*').eq('id', 1).maybeSingle(),
         db.from('homepage_sections').select('*').order('position', { ascending: true }).order('id', { ascending: true }),
         db.from('menus').select('*').order('id', { ascending: true }),
@@ -67,6 +66,12 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
         db.from('shipping_zones').select('*').order('id', { ascending: true }),
         attachCustomer(ctx.request, ctx.env).catch(() => null),
       ]);
+
+    const allSectionRows = !sectionsRes.error && Array.isArray(sectionsRes.data) ? sectionsRes.data : [];
+    const footerBrandRow = allSectionRows.find((s: any) => String(s.type || '') === 'footer_brand');
+    const footerBrandMeta = footerBrandRow
+      ? safeJsonParse<{ footer_logo_url?: string; footer_logo_text?: string }>(footerBrandRow.content, {})
+      : {};
 
     const siteRow = !siteSettingsRes.error && siteSettingsRes.data ? (siteSettingsRes.data as Record<string, any>) : null;
     const publicSettings: Record<string, any> = { ...SEED_SETTINGS };
@@ -88,14 +93,14 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
         }
       }
     }
-    for (const [k, v] of Object.entries(settingsKvRes || {})) {
-      if (/secret|key|password|token|salt|passcode/i.test(k)) continue;
-      publicSettings[k] = v;
+    if (typeof footerBrandMeta.footer_logo_url === 'string') {
+      publicSettings.footer_logo_url = footerBrandMeta.footer_logo_url;
+    }
+    if (typeof footerBrandMeta.footer_logo_text === 'string') {
+      publicSettings.footer_logo_text = footerBrandMeta.footer_logo_text;
     }
 
-    const sections = !sectionsRes.error && Array.isArray(sectionsRes.data)
-      ? sectionsRes.data.filter((s: any) => !INTERNAL_SECTION_TYPES.has(String(s.type || '')))
-      : [];
+    const sections = allSectionRows.filter((s: any) => !INTERNAL_SECTION_TYPES.has(String(s.type || '')));
     const formattedSections =
       sections.length > 0
         ? sections.map((s: any) => ({

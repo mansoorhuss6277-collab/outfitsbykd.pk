@@ -23,6 +23,9 @@ export function StoreHeader() {
   const [megaOpenId, setMegaOpenId] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileAccordionId, setMobileAccordionId] = useState<number | null>(null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string>('');
+  const headerLogoUrl = String(settings?.logo_url || '').trim();
+  const showHeaderLogo = Boolean(headerLogoUrl && headerLogoUrl !== failedLogoUrl);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -177,11 +180,13 @@ export function StoreHeader() {
               onClick={() => handleLink('/')}
               className="inline-flex items-center gap-2 md:gap-2.5 min-w-0 text-left cursor-pointer group"
             >
-              {settings?.logo_url ? (
+              {showHeaderLogo ? (
                 <img
-                  src={settings.logo_url}
-                  alt={settings.logo_text || 'Outfits By KD'}
-                  className="keep-round h-8 w-8 shrink-0 object-cover border border-[#E8E8E8] bg-[#F7F7F8]"
+                  src={headerLogoUrl}
+                  alt={settings?.logo_text || 'Outfits By KD'}
+                  onError={() => setFailedLogoUrl(headerLogoUrl)}
+                  decoding="async"
+                  className="h-8 w-8 md:h-9 md:w-9 shrink-0 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
                 />
               ) : (
                 <span className="keep-round flex h-8 w-8 shrink-0 items-center justify-center border border-[#E8E8E8] bg-[#1F2937] text-xs font-semibold tracking-wider text-white group-hover:bg-[#374151] transition-colors">
@@ -329,11 +334,13 @@ export function StoreHeader() {
           <div className="w-80 max-w-[85vw] bg-white h-full flex flex-col border-r border-[#E8E8E8] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E8E8E8] px-5 py-4">
               <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-wider text-[#1F2937]">
-                {settings?.logo_url ? (
+                {showHeaderLogo ? (
                   <img
-                    src={settings.logo_url}
-                    alt={settings.logo_text || 'Outfits By KD'}
-                    className="keep-round h-7 w-7 object-cover border border-[#E8E8E8]"
+                    src={headerLogoUrl}
+                    alt={settings?.logo_text || 'Outfits By KD'}
+                    onError={() => setFailedLogoUrl(headerLogoUrl)}
+                    decoding="async"
+                    className="h-8 w-8 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
                   />
                 ) : (
                   <span className="keep-round flex h-7 w-7 items-center justify-center bg-[#1F2937] text-[11px] text-white">

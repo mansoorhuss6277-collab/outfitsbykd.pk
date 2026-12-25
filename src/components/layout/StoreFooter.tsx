@@ -9,6 +9,7 @@ export function StoreFooter() {
   const { settings, menus, navigate, lang, setLang, currency, setCurrency, showToast, t } = useStore();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [failedLogoUrl, setFailedLogoUrl] = useState('');
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,6 +43,7 @@ export function StoreFooter() {
     'https://www.tiktok.com/@outfits.kd.02'
   );
   const footerLogoUrl = String(settings?.footer_logo_url || '').trim() || String(settings?.logo_url || '').trim();
+  const showFooterLogo = Boolean(footerLogoUrl && footerLogoUrl !== failedLogoUrl);
   const footerLogoText = String(settings?.footer_logo_text || '').trim() || String(settings?.logo_text || '').trim() || 'OUTFITS BY KD';
 
   const renderFooterLink = (item: { id: number; label: string; url: string }) => {
@@ -77,11 +79,14 @@ export function StoreFooter() {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-8 border-b border-[#E8E8E8] pb-10">
           <div className="space-y-3 max-w-md">
             <div className="flex items-center gap-3">
-              {footerLogoUrl ? (
+              {showFooterLogo ? (
                 <img
                   src={footerLogoUrl}
                   alt={footerLogoText}
-                  className="keep-round h-9 w-9 shrink-0 object-cover border border-[#E8E8E8] bg-white"
+                  onError={() => setFailedLogoUrl(footerLogoUrl)}
+                  loading="lazy"
+                  decoding="async"
+                  className="h-10 w-10 shrink-0 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
                 />
               ) : (
                 <span className="keep-round flex h-9 w-9 shrink-0 items-center justify-center bg-[#1F2937] text-xs font-semibold tracking-wider text-white">

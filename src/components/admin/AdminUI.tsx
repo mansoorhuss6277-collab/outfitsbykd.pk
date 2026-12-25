@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, X } from 'lucide-react';
 
 export function AdminCard({
@@ -186,16 +187,31 @@ export function AdminModal({
   maxWidth?: string;
   children: React.ReactNode;
 }) {
-  if (!open) return null;
-  return (
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/25 backdrop-blur-[1px] p-0 sm:p-4 animate-[adminFadeIn_150ms_ease-out]"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-3 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
       <div className="fixed inset-0" onClick={onClose} />
       <div
-        className={`relative z-10 w-full ${maxWidth} max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-xl overflow-hidden`}
+        className={`relative z-10 w-full ${maxWidth} max-h-[90dvh] my-auto flex flex-col rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-2xl overflow-hidden admin-fade-in`}
       >
         <div className="shrink-0 flex items-start justify-between gap-4 border-b border-[#E8E8E8] px-5 sm:px-6 py-4">
           <div className="min-w-0">
@@ -213,7 +229,8 @@ export function AdminModal({
         </div>
         <div className="flex-1 overflow-y-auto p-5 sm:p-6">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

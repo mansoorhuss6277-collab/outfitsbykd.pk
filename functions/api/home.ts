@@ -60,11 +60,19 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       }
     }
 
-    const [featuredProducts, newArrivals, bestSellers] = await Promise.all([
-      featuredRows.length ? hydrateProducts(ctx.env, featuredRows) : Promise.resolve([]),
-      newRows.length ? hydrateProducts(ctx.env, newRows) : Promise.resolve([]),
-      bestRows.length ? hydrateProducts(ctx.env, bestRows) : Promise.resolve([]),
-    ]);
+    const uniqueRowsMap = new Map<number, any>();
+    for (const p of [...featuredRows, ...newRows, ...bestRows]) {
+      const id = Number(p?.id || 0);
+      if (id > 0 && !uniqueRowsMap.has(id)) {
+        uniqueRowsMap.set(id, p);
+      }
+    }
+    const hydratedAll = uniqueRowsMap.size > 0 ? await hydrateProducts(ctx.env, [...uniqueRowsMap.values()]) : [];
+    const hydratedById = new Map<number, any>(hydratedAll.map((p: any) => [Number(p.id), p]));
+
+    const featuredProducts = featuredRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
+    const newArrivals = newRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
+    const bestSellers = bestRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
 
     const finalFeatured = featuredProducts.length > 0 ? featuredProducts : bestSellers.slice(0, 4);
     const finalNew = newArrivals.length > 0 ? newArrivals : bestSellers.slice(0, 4);
