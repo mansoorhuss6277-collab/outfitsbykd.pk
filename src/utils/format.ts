@@ -25,38 +25,7 @@ export function trackAnalyticsEvent(
         begin_checkout: 'InitiateCheckout',
         purchase: 'Purchase',
       };
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      const contentIds = items
-        .map((it: any) => String(it.item_id ?? it.sku ?? it.product_id ?? '').trim())
-        .filter(Boolean);
-      const contents = items
-        .map((it: any) => {
-          const id = String(it.item_id ?? it.sku ?? it.product_id ?? '').trim();
-          if (!id) return null;
-          const entry: Record<string, any> = {
-            id,
-            quantity: Number(it.quantity || 1),
-          };
-          if (it.price !== undefined) entry.item_price = Number(it.price);
-          return entry;
-        })
-        .filter(Boolean);
-      const numItems = items.reduce((sum: number, it: any) => sum + Number(it.quantity || 1), 0);
-
-      const metaPayload: Record<string, any> = {
-        currency: payload.currency || 'PKR',
-        value: Number(payload.value || 0),
-        content_type: 'product',
-      };
-      if (contentIds.length > 0) metaPayload.content_ids = contentIds;
-      if (contents.length > 0) metaPayload.contents = contents;
-      if (items[0]?.item_name) metaPayload.content_name = String(items[0].item_name);
-      if (numItems > 0 && (eventName === 'begin_checkout' || eventName === 'purchase')) {
-        metaPayload.num_items = numItems;
-      }
-      if (payload.transaction_id) metaPayload.order_id = String(payload.transaction_id);
-
-      w.fbq('track', metaMap[eventName] || eventName, metaPayload);
+      w.fbq('track', metaMap[eventName] || eventName, payload);
     }
   } catch {
     // Analytics non-blocking
