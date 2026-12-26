@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, MessageCircle, RotateCcw, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { apiFetch } from '../utils/api';
+import { APP_BUILD_ID, CACHE_TTL_MS, HOME_CACHE_STORAGE_KEY } from '../utils/buildSync';
 import { hexToRgba, normalizeHeroConfig, resolveHeroBannerSources } from '../utils/themeDefaults';
 import { getReturnDays } from '../utils/returnPolicy';
 import { buildImageSrcSet, optimizeImageUrl } from '../utils/imageOptimize';
@@ -361,7 +362,6 @@ type HomeDataPayload = {
   blogPosts: BlogPost[];
 };
 
-const HOME_CACHE_STORAGE_KEY = 'obkd_home_cache_v1';
 let cachedHomePayload: { data: HomeDataPayload; fetchedAt: number } | null = null;
 
 function isValidRecord(value: unknown): value is Record<string, any> {
@@ -401,7 +401,14 @@ function readInitialHomePayload(): { data: HomeDataPayload; fetchedAt: number } 
     const raw = window.localStorage.getItem(HOME_CACHE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!isValidRecord(parsed) || !isValidRecord(parsed.data) || typeof parsed.fetchedAt !== 'number' || !Number.isFinite(parsed.fetchedAt)) {
+    if (
+      !isValidRecord(parsed) ||
+      !isValidRecord(parsed.data) ||
+      parsed.buildId !== APP_BUILD_ID ||
+      typeof parsed.fetchedAt !== 'number' ||
+      !Number.isFinite(parsed.fetchedAt) ||
+      Date.now() - parsed.fetchedAt > CACHE_TTL_MS
+    ) {
       window.localStorage.removeItem(HOME_CACHE_STORAGE_KEY);
       return null;
     }
@@ -437,7 +444,10 @@ function saveHomePayload(data: HomeDataPayload): void {
   const entry = { data, fetchedAt: Date.now() };
   cachedHomePayload = entry;
   try {
-    window.localStorage.setItem(HOME_CACHE_STORAGE_KEY, JSON.stringify(entry));
+    window.localStorage.setItem(
+      HOME_CACHE_STORAGE_KEY,
+      JSON.stringify({ ...entry, buildId: APP_BUILD_ID })
+    );
   } catch {
     // Ignore quota errors
   }
@@ -464,14 +474,25 @@ export function HomePage() {
           res = await prefetchedPromise;
         }
         if (!res) {
-          const resp = await fetch('/api/home', { cache: 'no-store' });
+          const resp = await fetch(`/api/home?_t=${Date.now()}`, { cache: 'no-store' });
           if (resp.ok) res = await resp.json();
         }
         if (!cancelled && res && typeof res === 'object') {
           const nextData = sanitizeHomePayload(res);
           if (nextData) {
-            saveHomePayload(nextData);
-            setData(nextData);
+            if (!res.degraded) {
+              saveHomePayload(nextData);
+              setData(nextData);
+            } else {
+              const failedSet = new Set<string>(Array.isArray(res.failedSlices) ? res.failedSlices : []);
+              setData((prev) => ({
+                featuredProducts: failedSet.has('featuredProducts') ? prev.featuredProducts : nextData.featuredProducts,
+                newArrivals: failedSet.has('newArrivals') ? prev.newArrivals : nextData.newArrivals,
+                bestSellers: failedSet.has('bestSellers') ? prev.bestSellers : nextData.bestSellers,
+                reviews: failedSet.has('reviews') ? prev.reviews : nextData.reviews,
+                blogPosts: failedSet.has('blogPosts') ? prev.blogPosts : nextData.blogPosts,
+              }));
+            }
           }
         }
       } catch {

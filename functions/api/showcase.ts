@@ -95,7 +95,12 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
           .order('id', { ascending: true });
       }
       if (fallbackRes.error) {
-        return json({ dresses: [], shoes: [], rotateCards: [], defaultCenterIndex: 0, config }, 200, NO_STORE_HEADERS, ctx.request);
+        return json(
+          { error: 'Temporarily unable to load showcase items.', degraded: true },
+          503,
+          NO_STORE_HEADERS,
+          ctx.request
+        );
       }
       const items = Array.isArray(fallbackRes.data) ? fallbackRes.data : [];
       const linkedIds = [...new Set(items.map((r: any) => Number(r.product_id || 0)).filter((id: number) => id > 0))];
@@ -146,6 +151,11 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json({ dresses: [], shoes: [], rotateCards: [], defaultCenterIndex: 0, config: { ...DEFAULT_SHOWCASE_CONFIG } }, 200, NO_STORE_HEADERS, ctx.request);
+    return json(
+      { error: 'Temporarily unable to load showcase items.', degraded: true },
+      503,
+      NO_STORE_HEADERS,
+      ctx.request
+    );
   }
 });

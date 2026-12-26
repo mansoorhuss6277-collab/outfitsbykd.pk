@@ -278,10 +278,10 @@ export function RotateCardsShowcase({
         const res = await fetch(`/api/showcase?_t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        if (cancelled) return;
+        if (cancelled || data?.degraded) return;
         if (Array.isArray(data?.rotateCards) && data.rotateCards.length > 0) {
           setLiveItems(data.rotateCards.map(mapApiRowToRotateCard));
-        } else {
+        } else if (Array.isArray(data?.rotateCards)) {
           setLiveItems([]);
         }
         if (data?.config && typeof data.config === 'object') {

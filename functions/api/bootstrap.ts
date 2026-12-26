@@ -67,6 +67,22 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
         attachCustomer(ctx.request, ctx.env).catch(() => null),
       ]);
 
+    const failedSlices: string[] = [];
+    if (siteSettingsRes.error) failedSlices.push('settings');
+    if (sectionsRes.error) failedSlices.push('homepageSections');
+    if (menusRes.error || menuItemsRes.error) failedSlices.push('menus');
+    if (collectionsRes.error) failedSlices.push('collections');
+    if (zonesRes.error) failedSlices.push('shippingZones');
+
+    if (failedSlices.length === 5) {
+      return json(
+        { error: 'Temporarily unable to load store configuration.', degraded: true, failedSlices },
+        503,
+        {},
+        ctx.request
+      );
+    }
+
     const allSectionRows = !sectionsRes.error && Array.isArray(sectionsRes.data) ? sectionsRes.data : [];
     const footerBrandRow = allSectionRows.find((s: any) => String(s.type || '') === 'footer_brand');
     const footerBrandMeta = footerBrandRow
@@ -127,6 +143,8 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
     return json(
       {
         configured: true,
+        degraded: failedSlices.length > 0,
+        failedSlices,
         settings: publicSettings,
         announcementBar: null,
         homepageSections: formattedSections,
@@ -140,6 +158,11 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json(buildSeedBootstrap(null, true), 200, {}, ctx.request);
+    return json(
+      { error: 'Temporarily unable to load store configuration.', degraded: true },
+      503,
+      {},
+      ctx.request
+    );
   }
 });

@@ -165,12 +165,37 @@ export default {
       }
 
       if (env.ASSETS) {
-        const assetRes = await env.ASSETS.fetch(request);
+        const pathname = url.pathname;
+        const isFreshAsset =
+          pathname === '/' ||
+          pathname === '/sw.js' ||
+          pathname === '/version.json' ||
+          pathname.endsWith('.html') ||
+          !pathname.includes('.');
+
+        let assetRequest = request;
+        if (isFreshAsset && (request.method === 'GET' || request.method === 'HEAD')) {
+          const reqHeaders = new Headers(request.headers);
+          reqHeaders.delete('if-none-match');
+          reqHeaders.delete('if-modified-since');
+          assetRequest = new Request(request.url, {
+            method: request.method,
+            headers: reqHeaders,
+          });
+        }
+
+        const assetRes = await env.ASSETS.fetch(assetRequest);
         const ct = assetRes.headers.get('content-type') || '';
-        if (ct.includes('text/html')) {
+        if (isFreshAsset || ct.includes('text/html') || pathname === '/sw.js' || pathname === '/version.json') {
           const headers = new Headers(assetRes.headers);
           headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          headers.set('CDN-Cache-Control', 'no-store');
+          headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+          headers.set('Surrogate-Control', 'no-store');
           headers.set('Pragma', 'no-cache');
+          headers.set('Expires', '0');
+          headers.delete('ETag');
+          headers.delete('Last-Modified');
           return new Response(assetRes.body, {
             status: assetRes.status,
             statusText: assetRes.statusText,

@@ -1,12 +1,42 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
+const APP_BUILD_ID = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+const APP_BUILT_AT = new Date().toISOString();
+
+/**
+ * Emits dist/version.json and stamps index.html with the current build ID
+ * so browsers and open tabs immediately detect newly pushed deployments.
+ */
+function buildVersionManifestPlugin(): Plugin {
+  return {
+    name: 'build-version-manifest',
+    transformIndexHtml(html) {
+      const metaTag = `<meta name="app-build-id" content="${APP_BUILD_ID}" />`;
+      if (html.includes('name="app-build-id"')) {
+        return html.replace(/<meta\s+name="app-build-id"\s+content="[^"]*"\s*\/?>/i, metaTag);
+      }
+      return html.replace('</head>', `    ${metaTag}\n  </head>`);
+    },
+    closeBundle() {
+      const distDir = path.resolve(import.meta.dirname, 'dist');
+      if (!fs.existsSync(distDir)) return;
+      fs.writeFileSync(
+        path.join(distDir, 'version.json'),
+        JSON.stringify({ buildId: APP_BUILD_ID, builtAt: APP_BUILT_AT }),
+        'utf-8'
+      );
+    },
+  };
+}
+
 /**
  * Copies src/assets/images into dist/src/assets/images during production build
- * so runtime string URLs like /src/assets/images/*.png work on Cloudflare Pages.
+ * so runtime string URLs like /src/assets/images/*.webp work on Cloudflare.
  */
 function copyShowcaseAssetsPlugin(): Plugin {
   return {
@@ -41,9 +71,13 @@ function copyShowcaseAssetsPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      buildVersionManifestPlugin(),
       copyShowcaseAssetsPlugin(),
     ],
     resolve: {

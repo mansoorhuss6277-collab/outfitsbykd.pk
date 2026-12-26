@@ -39,6 +39,22 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       db.from('blog_posts').select('*').order('id', { ascending: false }).limit(4),
     ]);
 
+    const failedSlices: string[] = [];
+    if (featuredRes.error) failedSlices.push('featuredProducts');
+    if (newRes.error) failedSlices.push('newArrivals');
+    if (bestRes.error) failedSlices.push('bestSellers');
+    if (reviewsRes.error) failedSlices.push('reviews');
+    if (blogRes.error) failedSlices.push('blogPosts');
+
+    if (featuredRes.error && newRes.error && bestRes.error) {
+      return json(
+        { error: 'Temporarily unable to load storefront catalog.', degraded: true, failedSlices },
+        503,
+        NO_STORE_HEADERS,
+        ctx.request
+      );
+    }
+
     const featuredRows = !featuredRes.error && Array.isArray(featuredRes.data) ? featuredRes.data : [];
     const newRows = !newRes.error && Array.isArray(newRes.data) ? newRes.data : [];
     const bestRows = !bestRes.error && Array.isArray(bestRes.data) ? bestRes.data : [];
@@ -79,6 +95,8 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
 
     return json(
       {
+        degraded: failedSlices.length > 0,
+        failedSlices,
         featuredProducts: finalFeatured,
         newArrivals: finalNew,
         bestSellers,
@@ -98,6 +116,11 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json({ featuredProducts: [], newArrivals: [], bestSellers: [], reviews: [], blogPosts: [] }, 200, NO_STORE_HEADERS, ctx.request);
+    return json(
+      { error: 'Temporarily unable to load storefront catalog.', degraded: true },
+      503,
+      NO_STORE_HEADERS,
+      ctx.request
+    );
   }
 });

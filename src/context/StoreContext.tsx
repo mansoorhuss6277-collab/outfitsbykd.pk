@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiFetch, setCustomerMemoryToken } from '../utils/api';
+import { APP_BUILD_ID, BOOTSTRAP_CACHE_KEY, CACHE_TTL_MS } from '../utils/buildSync';
 import { trackAnalyticsEvent, TRANSLATIONS } from '../utils/format';
 import {
   SEED_COLLECTIONS,
@@ -149,9 +150,9 @@ function getOrEnsureHistoryKey(): string {
 
 type PendingScrollAction = { type: 'top' } | { type: 'restore'; y: number } | null;
 
-const BOOTSTRAP_CACHE_KEY = 'obkd_bootstrap_cache_v1';
-
 interface CachedBootstrapSnapshot {
+  buildId?: string;
+  fetchedAt?: number;
   settings: SiteSettings;
   menus: { header: MenuItem[]; footerShop: MenuItem[]; footerHelp: MenuItem[] };
   homepageSections: HomepageSection[];
@@ -168,7 +169,13 @@ function readBootstrapCache(): CachedBootstrapSnapshot | null {
     const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!isPlainObject(parsed) || !isPlainObject(parsed.settings)) {
+    if (
+      !isPlainObject(parsed) ||
+      !isPlainObject(parsed.settings) ||
+      parsed.buildId !== APP_BUILD_ID ||
+      typeof parsed.fetchedAt !== 'number' ||
+      Date.now() - parsed.fetchedAt > CACHE_TTL_MS
+    ) {
       window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
       return null;
     }
@@ -216,7 +223,10 @@ function readBootstrapCache(): CachedBootstrapSnapshot | null {
 
 function writeBootstrapCache(snapshot: CachedBootstrapSnapshot): void {
   try {
-    window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(
+      BOOTSTRAP_CACHE_KEY,
+      JSON.stringify({ ...snapshot, buildId: APP_BUILD_ID, fetchedAt: Date.now() })
+    );
   } catch {
     // Ignore storage quota / privacy mode errors
   }
@@ -422,6 +432,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           data = await apiFetch<any>(`/api/bootstrap?_t=${Date.now()}`, { cache: 'no-store' });
         }
         if (data && isPlainObject(data) && isPlainObject(data.settings)) {
+          const failedSet = new Set<string>(Array.isArray(data.failedSlices) ? data.failedSlices : []);
+          const isDegraded = Boolean(data.degraded) || failedSet.size > 0;
+          const isConfigured = data.configured !== false;
           const rawMenus = isPlainObject(data.menus) ? data.menus : {};
           const nextMenus = {
             header: Array.isArray(rawMenus.header) && rawMenus.header.length > 0 ? rawMenus.header : SEED_MENUS.header,
@@ -450,18 +463,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const nextZones = rawZones.length > 0 ? (rawZones as ShippingZone[]) : SEED_SHIPPING_ZONES;
           const nextSettings =
             Object.keys(data.settings).length > 0 ? ({ ...SEED_SETTINGS, ...data.settings } as SiteSettings) : SEED_SETTINGS;
-          setSettings(nextSettings);
-          setMenus(nextMenus);
-          setHomepageSections(nextSections);
-          setCollections(nextCollections);
-          setShippingZones(nextZones);
-          writeBootstrapCache({
-            settings: nextSettings,
-            menus: nextMenus,
-            homepageSections: nextSections,
-            collections: nextCollections,
-            shippingZones: nextZones,
-          });
+          if (!failedSet.has('settings')) setSettings(nextSettings);
+          if (!failedSet.has('menus')) setMenus(nextMenus);
+          if (!failedSet.has('homepageSections')) setHomepageSections(nextSections);
+          if (!failedSet.has('collections')) setCollections(nextCollections);
+          if (!failedSet.has('shippingZones')) setShippingZones(nextZones);
+          if (isConfigured && !isDegraded) {
+            writeBootstrapCache({
+              settings: nextSettings,
+              menus: nextMenus,
+              homepageSections: nextSections,
+              collections: nextCollections,
+              shippingZones: nextZones,
+            });
+          }
           if (typeof data.guestSessionId === 'string' && data.guestSessionId) {
             guestSidRef.current = data.guestSessionId;
             setGuestSessionId(data.guestSessionId);

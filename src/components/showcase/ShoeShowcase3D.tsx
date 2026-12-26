@@ -133,7 +133,7 @@ export function ShoeShowcase3D({
           setLiveConfig(data.config);
         }
       } catch {
-        if (!cancelled) setLiveShoes([]);
+        // Keep existing loaded shoes on transient network/DB errors
       } finally {
         if (!cancelled) setLoaded(true);
       }
