@@ -159,17 +159,25 @@ function StoreRouter() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const conn = (navigator as any)?.connection;
+    if (conn?.saveData || /(?:^|[^0-9])(?:slow-2g|2g|3g)/i.test(String(conn?.effectiveType || ''))) {
+      const timer = window.setTimeout(() => setExtrasReady(true), 1200);
+      return () => window.clearTimeout(timer);
+    }
+    const isMobile = window.innerWidth < 768;
     const warm = () => {
       setExtrasReady(true);
-      import('./pages/CollectionPage').catch(() => {});
-      import('./pages/ProductPage').catch(() => {});
+      if (!isMobile) {
+        import('./pages/CollectionPage').catch(() => {});
+        import('./pages/ProductPage').catch(() => {});
+      }
     };
     const w = window as any;
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(warm, { timeout: 1400 });
+      const id = w.requestIdleCallback(warm, { timeout: isMobile ? 2800 : 1400 });
       return () => w.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(warm, 600);
+    const timer = window.setTimeout(warm, isMobile ? 1600 : 600);
     return () => window.clearTimeout(timer);
   }, []);
 

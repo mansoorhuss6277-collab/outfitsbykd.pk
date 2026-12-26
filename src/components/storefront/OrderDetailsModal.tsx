@@ -168,7 +168,7 @@ export function OrderDetailsModal({ open, orderRef, fallbackOrder, onClose }: Or
       role="dialog"
       aria-modal="true"
       aria-label="Order Details and Tracking"
-      className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-black/55 md:bg-black/50 md:backdrop-blur-[2px] p-0 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

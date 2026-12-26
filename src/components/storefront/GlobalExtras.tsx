@@ -55,9 +55,24 @@ export function GlobalExtras() {
   };
 
   useEffect(() => {
-    const onScroll = () => setShowTop(window.scrollY > 420);
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    if (typeof IntersectionObserver === 'undefined') return;
+    const sentinel = document.createElement('div');
+    sentinel.setAttribute('aria-hidden', 'true');
+    sentinel.style.cssText = 'position:absolute;top:420px;left:0;width:1px;height:1px;pointer-events:none;';
+    document.body.appendChild(sentinel);
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setShowTop(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+      },
+      { threshold: 0 }
+    );
+    io.observe(sentinel);
+    return () => {
+      io.disconnect();
+      sentinel.remove();
+    };
   }, []);
 
   // Returning customer order prompt: shown once per new open or hard/soft refresh,
@@ -227,7 +242,7 @@ export function GlobalExtras() {
           role="dialog"
           aria-modal="true"
           aria-label="Your Recent Order"
-          className="fixed inset-0 z-[92] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[92] flex items-center justify-center bg-black/50 md:bg-black/45 md:backdrop-blur-[2px] p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               markReturningOrderPopupHandled();

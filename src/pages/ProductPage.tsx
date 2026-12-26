@@ -414,7 +414,7 @@ export function ProductPage({ slug }: { slug: string }) {
                   key={img.id || idx}
                   type="button"
                   onClick={() => setActiveImageIdx(idx)}
-                  className={`aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-lg border cursor-pointer bg-[#EFEFF2] transition-all ${
+                  className={`aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-lg border cursor-pointer bg-[#EFEFF2] transition-colors ${
                     activeImageIdx === idx ? 'border-[#1F2937] ring-1 ring-[#1F2937]' : 'border-[#E2E4E8]'
                   }`}
                 >
@@ -940,7 +940,7 @@ export function ProductPage({ slug }: { slug: string }) {
       )}
 
       {/* Sticky Mobile Shop Now / Add to Cart Bar */}
-      <div className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-[#E8E8E8] bg-white/95 backdrop-blur-md px-4 py-2.5 flex items-center justify-between gap-3 no-print shadow-sm">
+      <div className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-[#E8E8E8] bg-white px-4 py-2.5 flex items-center justify-between gap-3 no-print shadow-sm">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-[#1F2937] truncate">{product.title}</p>
           <p className="text-xs font-mono text-[#1F2937] tabular-nums">{formatMoney(price, currency)}</p>

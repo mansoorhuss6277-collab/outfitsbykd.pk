@@ -8,16 +8,23 @@ import { DetailDrawerShell } from './DetailDrawerShell';
 import { ZoomableFrontImage } from './ZoomableFrontImage';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from './ShopifyCheckoutModal';
 
-import hoodieBlackImg from '../../assets/images/hoodie_black_square_1798215738641.jpg';
-import hoodieBeigeImg from '../../assets/images/hoodie_beige_square_1798215739065.jpg';
-import hoodieMaroonImg from '../../assets/images/hoodie_maroon_square_1798215739166.jpg';
-import hoodieOliveImg from '../../assets/images/hoodie_olive_square_1798215739871.jpg';
-import hoodieGreyImg from '../../assets/images/hoodie_grey_square_1798215739610.jpg';
+import hoodieBlackImg from '../../assets/images/hoodie_black_square_1798215738641.webp';
+import hoodieBlackSmImg from '../../assets/images/hoodie_black_square_1798215738641-sm.webp';
+import hoodieBeigeImg from '../../assets/images/hoodie_beige_square_1798215739065.webp';
+import hoodieBeigeSmImg from '../../assets/images/hoodie_beige_square_1798215739065-sm.webp';
+import hoodieMaroonImg from '../../assets/images/hoodie_maroon_square_1798215739166.webp';
+import hoodieMaroonSmImg from '../../assets/images/hoodie_maroon_square_1798215739166-sm.webp';
+import hoodieOliveImg from '../../assets/images/hoodie_olive_square_1798215739871.webp';
+import hoodieOliveSmImg from '../../assets/images/hoodie_olive_square_1798215739871-sm.webp';
+import hoodieGreyImg from '../../assets/images/hoodie_grey_square_1798215739610.webp';
+import hoodieGreySmImg from '../../assets/images/hoodie_grey_square_1798215739610-sm.webp';
+import { buildImageSrcSet } from '../../utils/imageOptimize';
 
 export interface RotateCardItem {
   id: string;
   name: string;
   image: string;
+  imageSm?: string;
   price: number;
   compareAtPrice?: number | null;
   colorName: string;
@@ -46,6 +53,7 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
     id: 'kd-rotate-black-hoodie',
     name: 'Premium Black Hoodie',
     image: hoodieBlackImg,
+    imageSm: hoodieBlackSmImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Black',
@@ -59,6 +67,7 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
     id: 'kd-rotate-maroon-hoodie',
     name: 'Premium Maroon Hoodie',
     image: hoodieMaroonImg,
+    imageSm: hoodieMaroonSmImg,
     price: 3199,
     compareAtPrice: 4999,
     colorName: 'Maroon',
@@ -72,6 +81,7 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
     id: 'kd-rotate-olive-hoodie',
     name: 'Premium Olive Hoodie',
     image: hoodieOliveImg,
+    imageSm: hoodieOliveSmImg,
     price: 3199,
     compareAtPrice: 4999,
     colorName: 'Olive',
@@ -85,6 +95,7 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
     id: 'kd-rotate-grey-hoodie',
     name: 'Premium Grey Hoodie',
     image: hoodieGreyImg,
+    imageSm: hoodieGreySmImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Grey',
@@ -98,6 +109,7 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
     id: 'kd-rotate-beige-hoodie',
     name: 'Premium Beige Hoodie',
     image: hoodieBeigeImg,
+    imageSm: hoodieBeigeSmImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Beige',
@@ -703,11 +715,15 @@ export function RotateCardsShowcase({
             const opacity = tuckedBehind ? tuckedOp : targetOpacity;
 
             const cardShadow = useEffects
-              ? isFront
-                ? '0 26px 56px -14px rgba(15, 23, 42, 0.22), 0 8px 20px -8px rgba(15, 23, 42, 0.12)'
-                : absDelta === 1
-                  ? '0 18px 36px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -6px rgba(15, 23, 42, 0.10)'
-                  : '0 12px 24px -10px rgba(15, 23, 42, 0.14)'
+              ? tier === 'mobile'
+                ? isFront
+                  ? '0 10px 20px -8px rgba(15, 23, 42, 0.18)'
+                  : '0 6px 14px -8px rgba(15, 23, 42, 0.12)'
+                : isFront
+                  ? '0 26px 56px -14px rgba(15, 23, 42, 0.22), 0 8px 20px -8px rgba(15, 23, 42, 0.12)'
+                  : absDelta === 1
+                    ? '0 18px 36px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -6px rgba(15, 23, 42, 0.10)'
+                    : '0 12px 24px -10px rgba(15, 23, 42, 0.14)'
               : 'none';
 
             const entranceAnim = isEntrancePhase
@@ -720,7 +736,7 @@ export function RotateCardsShowcase({
               dragOffset !== 0 || isEntrancePhase
                 ? 'none'
                 : useEffects
-                  ? 'transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms ease'
+                  ? 'transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms cubic-bezier(0.22, 1, 0.36, 1)'
                   : 'transform 220ms ease-out, opacity 200ms ease-out';
 
             const imgFailed = failedImages[card.id] || !card.image;
@@ -738,7 +754,7 @@ export function RotateCardsShowcase({
               boxShadow: cardShadow,
               transition: transitionValue,
               animation: entranceAnim,
-              willChange: 'transform, opacity',
+              willChange: dragOffset !== 0 || isEntrancePhase ? 'transform, opacity' : 'auto',
               pointerEvents: isVisibleSlot ? 'auto' : 'none',
               backfaceVisibility: 'hidden',
               '--rc-tx': `${targetX}px`,
@@ -773,10 +789,14 @@ export function RotateCardsShowcase({
                 ) : (
                   <img
                     src={card.image}
+                    srcSet={card.imageSm ? `${card.imageSm} 400w, ${card.image} 640w` : buildImageSrcSet(card.image)}
+                    sizes="(max-width: 639px) 184px, (max-width: 1023px) 248px, 306px"
+                    width={cardDims.w}
+                    height={cardDims.h}
                     alt={card.name}
                     draggable={false}
-                    loading={isFront ? 'eager' : 'lazy'}
-                    decoding={isFront ? 'sync' : 'async'}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setFailedImages((prev) => ({ ...prev, [card.id]: true }))}
                     className="h-full w-full object-cover object-top select-none pointer-events-none"
@@ -806,10 +826,11 @@ export function RotateCardsShowcase({
                   aria-selected={idx === activeIndex}
                   aria-label={`Show ${c.name}`}
                   onClick={() => rotateTo(idx)}
-                  className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                  style={{ transform: idx === activeIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
+                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
                     idx === activeIndex
-                      ? 'w-7 bg-[#1F2937]'
-                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
+                      ? 'bg-[#1F2937] opacity-100'
+                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
                   }`}
                 />
               ))}

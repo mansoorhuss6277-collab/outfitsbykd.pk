@@ -339,6 +339,30 @@
   }
 }
 
+.cutout-shadow {
+  filter: drop-shadow(4px 8px 10px rgba(0, 0, 0, 0.12));
+}
+
+@media (min-width: 768px) {
+  .cutout-shadow {
+    filter: drop-shadow(6px 12px 16px rgba(0, 0, 0, 0.14)) drop-shadow(2px 4px 8px rgba(0, 0, 0, 0.08));
+  }
+}
+
+@media (max-width: 767px) {
+  .hero-slow-zoom {
+    animation: none !important;
+  }
+  .showcase-sway {
+    animation: none !important;
+  }
+  .showcase-slot,
+  .showcase-inner-3d,
+  .showcase-3d-card {
+    will-change: auto;
+  }
+}
+
 @media (max-width: 380px) {
   .brand-name {
     font-size: 11px;
@@ -354,8 +378,14 @@
     scroll-behavior: auto;
   }
   .hero-slow-zoom,
-  .showcase-bag-bounce {
+  .showcase-bag-bounce,
+  .showcase-sway,
+  .clothes-drop-active {
     animation: none !important;
+  }
+  .clothes-drop-hidden {
+    opacity: 1 !important;
+    transform: none !important;
   }
   .showcase-inner-3d,
   .showcase-details-inner-3d {

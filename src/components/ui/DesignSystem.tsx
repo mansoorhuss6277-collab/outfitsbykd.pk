@@ -3,10 +3,7 @@ import { ChevronDown, Heart, MessageCircle, Plus, Star, X } from 'lucide-react';
 import type { Product } from '../../types/store';
 import { useStore } from '../../context/StoreContext';
 import { formatMoney } from '../../utils/format';
-import { optimizeImageUrl } from '../../utils/imageOptimize';
-
-const SHOE_CLEAN_SHADOW =
-  'drop-shadow(6px 12px 16px rgba(0, 0, 0, 0.14)) drop-shadow(2px 4px 8px rgba(0, 0, 0, 0.08))';
+import { buildImageSrcSet, optimizeImageUrl } from '../../utils/imageOptimize';
 
 export function resolveCleanProductImageUrl(src?: string | null): string {
   const raw = String(src || '').trim();
@@ -57,7 +54,7 @@ export function Button({
   ...rest
 }: ButtonProps) {
   const base =
-    'inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-all duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer';
+    'inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer';
   const sizes = {
     sm: 'px-3.5 py-2 text-xs min-h-[36px]',
     md: 'px-5 py-2.5 text-xs sm:text-sm min-h-[42px]',
@@ -159,7 +156,7 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-[2px]" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 md:bg-black/30 md:backdrop-blur-[2px]" role="dialog" aria-modal="true">
       <div className="fixed inset-0" onClick={onClose} />
       <div className={`relative z-10 w-full ${maxWidth} max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-xl`}>
         <div className="flex items-center justify-between border-b border-[#E8E8E8] bg-white px-6 py-4 sticky top-0 z-10">
@@ -194,7 +191,7 @@ export function Drawer({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex bg-black/30 backdrop-blur-[1px]" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex bg-black/40 md:bg-black/30 md:backdrop-blur-[1px]" role="dialog" aria-modal="true">
       {side === 'right' && <div className="flex-1" onClick={onClose} />}
       <div
         className={`relative w-full max-w-md bg-white text-[#1F2937] h-full flex flex-col border-[#E8E8E8] shadow-xl ${
@@ -259,7 +256,7 @@ export function Tabs({
           key={tab.id}
           type="button"
           onClick={() => onChange(tab.id)}
-          className={`rounded-md px-4 py-1.5 text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             active === tab.id ? 'bg-[#1F2937] text-white shadow-xs' : 'text-[#6B7280] hover:text-[#1F2937]'
           }`}
         >
@@ -368,6 +365,8 @@ export function ProductImage({
     <div className={`relative isolate overflow-hidden ${effectiveFit === 'contain' ? 'flex items-center justify-center ' : ''}bg-[#EFEFF2] ${className}`}>
       <img
         src={resolvedSrc}
+        srcSet={buildImageSrcSet(cleanedSrc)}
+        sizes={sizes}
         alt={alt}
         width={width}
         height={height}
@@ -386,14 +385,8 @@ export function ProductImage({
           }
         }}
         onError={() => setFailedSrc(src || null)}
-        style={
-          effectiveFit === 'cover'
-            ? { objectPosition }
-            : isCutoutAsset
-            ? { filter: SHOE_CLEAN_SHADOW }
-            : undefined
-        }
-        className={`h-full w-full ${effectiveFit === 'contain' ? (isShoe ? 'object-contain object-center p-[10%]' : 'object-contain object-center p-3 sm:p-4') : 'object-cover'} ${blendWhiteBg ? 'mix-blend-multiply' : ''} ${shouldAutoContain ? imgClassName.replace('collection-desktop-tablet-img', '').trim() : imgClassName}`}
+        style={effectiveFit === 'cover' ? { objectPosition } : undefined}
+        className={`h-full w-full ${effectiveFit === 'contain' ? (isShoe ? 'object-contain object-center p-[10%]' : 'object-contain object-center p-3 sm:p-4') : 'object-cover'} ${blendWhiteBg ? 'mix-blend-multiply' : ''} ${effectiveFit !== 'cover' && isCutoutAsset ? 'cutout-shadow' : ''} ${shouldAutoContain ? imgClassName.replace('collection-desktop-tablet-img', '').trim() : imgClassName}`}
       />
     </div>
   );
@@ -434,7 +427,7 @@ export const ProductCard = React.memo(function ProductCard({ product }: { produc
 
   return (
     <article
-      className="group flex flex-col rounded-xl border border-[#E8E8E8] bg-white p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-200 hover:border-[#D1D5DB] hover:shadow-[0_6px_18px_rgba(0,0,0,0.05)]"
+      className="group flex flex-col rounded-xl border border-[#E8E8E8] bg-white p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors duration-200 hover:border-[#D1D5DB] md:hover:shadow-[0_6px_18px_rgba(0,0,0,0.05)]"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -460,7 +453,7 @@ export const ProductCard = React.memo(function ProductCard({ product }: { produc
         </button>
 
         {/* Slide-up Order Now (opens showcase-style detail drawer) & WhatsApp strip on desktop hover */}
-        <div className="hidden md:grid grid-cols-2 absolute inset-x-0 bottom-0 z-10 translate-y-full group-hover:translate-y-0 transition-transform duration-200 ease-out border-t border-[#E8E8E8] bg-white/95 backdrop-blur-xs">
+        <div className="hidden md:grid grid-cols-2 absolute inset-x-0 bottom-0 z-10 translate-y-full group-hover:translate-y-0 transition-transform duration-200 ease-out border-t border-[#E8E8E8] bg-white/95 md:backdrop-blur-xs">
           <button
             type="button"
             onClick={() => setQuickViewProduct(product)}

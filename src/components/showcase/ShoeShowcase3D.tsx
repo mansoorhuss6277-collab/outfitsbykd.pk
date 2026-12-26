@@ -8,6 +8,7 @@ import { DetailDrawerShell } from './DetailDrawerShell';
 import { ZoomableFrontImage } from './ZoomableFrontImage';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from './ShopifyCheckoutModal';
 import { isKnownTransparentCutoutUrl } from '../ui/DesignSystem';
+import { buildImageSrcSet } from '../../utils/imageOptimize';
 import type { ShoeItem } from './shoesData';
 
 type ViewportTier = 'mobile' | 'tablet' | 'desktop';
@@ -63,15 +64,10 @@ function wrappedDelta(index: number, position: number, total: number): number {
   return d;
 }
 
-const SHOE_DROP_SHADOW = [
-  'drop-shadow(8px 16px 20px rgba(0, 0, 0, 0.16))',
-  'drop-shadow(3px 7px 9px rgba(0, 0, 0, 0.10))',
-  'drop-shadow(1px 2px 3px rgba(0, 0, 0, 0.06))',
-].join(' ');
-
 const DEFAULT_SHOE_EYEBROW = 'Outfits By KD · Footwear Studio';
 const DEFAULT_SHOE_HEADING = 'Footwear Collection';
 const DEFAULT_SHOE_SUBTITLE = 'Drag, swipe or hover to inspect · Click the front pair for details';
+const SHOE_DROP_SHADOW = 'drop-shadow(0 12px 18px rgba(15, 23, 42, 0.16))';
 
 function mapApiShoeToItem(row: any): ShoeItem {
   const sizesRaw = Array.isArray(row.sizes) ? row.sizes : ['39', '40', '41', '42', '43', '44'];
@@ -180,7 +176,9 @@ export function ShoeShowcase3D({
   const tiltRefs = useRef<Array<HTMLDivElement | null>>([]);
   const glowRef = useRef<HTMLDivElement | null>(null);
 
-  const inViewRef = useRef(true);
+  const inViewRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const wakeRafRef = useRef<(() => void) | null>(null);
   const positionRef = useRef(0);
   const targetRef = useRef(0);
   const velocityRef = useRef(0);
@@ -225,19 +223,45 @@ export function ShoeShowcase3D({
     };
   }, []);
 
-  // Preload all shoe cutouts immediately so the carousel opens with zero delay
+  // Preload shoe cutouts lazily when approaching the showcase (not on initial mobile paint)
   useEffect(() => {
     if (typeof window === 'undefined' || shoes.length === 0) return;
+    const el = sectionRef.current;
+    let started = false;
     const imgs: HTMLImageElement[] = [];
-    shoes.forEach((s) => {
-      if (!s.image) return;
-      const img = new Image();
-      img.decoding = 'async';
-      img.referrerPolicy = 'no-referrer';
-      img.src = s.image;
-      imgs.push(img);
-    });
+
+    const runPreload = () => {
+      if (started) return;
+      started = true;
+      const w = window.innerWidth < 640 ? 400 : 700;
+      shoes.forEach((s) => {
+        if (!s.image) return;
+        const img = new Image();
+        img.decoding = 'async';
+        img.referrerPolicy = 'no-referrer';
+        img.src = w <= 400 && /\/src\/assets\/images\/shoe_[a-z_]+_cutout\.webp/i.test(s.image)
+          ? s.image.replace(/\.webp(\?.*)?$/i, '-sm.webp$1')
+          : s.image;
+        imgs.push(img);
+      });
+    };
+
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      runPreload();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          runPreload();
+          io.disconnect();
+        }
+      },
+      { rootMargin: '360px 0px' }
+    );
+    io.observe(el);
     return () => {
+      io.disconnect();
       imgs.length = 0;
     };
   }, [shoes]);
@@ -251,121 +275,156 @@ export function ShoeShowcase3D({
     );
   }, [activeIndex, shoes]);
 
-  // Track viewport visibility to pause rAF loop offscreen
-  useEffect(() => {
-    const el = sectionRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        inViewRef.current = entries.some((e) => e.isIntersecting);
-      },
-      { rootMargin: '120px 0px' }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  // Continuous 60fps rAF loop for carousel arc, sine levitation, contact shadow & glow
+  // Demand-driven 60fps rAF loop: stops completely when offscreen, tab hidden, or idle on mobile
   useEffect(() => {
     if (total === 0) return;
-    let rafId = 0;
     let lastNow = performance.now();
     const { spacing } = BASE_SHOE_SIZE[tier];
+    const isMobile = tier === 'mobile';
 
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
-      lastNow = now;
-
-      if (!document.hidden && inViewRef.current) {
-        if (modeRef.current === 'inertia') {
-          positionRef.current += velocityRef.current * dt;
-          velocityRef.current *= Math.exp(-3.4 * dt);
-          if (Math.abs(velocityRef.current) < 0.14) {
-            targetRef.current = Math.round(positionRef.current);
-            modeRef.current = 'settle';
-          }
-        } else if (modeRef.current === 'settle') {
-          const diff = targetRef.current - positionRef.current;
-          positionRef.current += diff * (prefersReducedMotion ? 1 : 0.11);
-          if (Math.abs(diff) < 0.002) {
-            positionRef.current = targetRef.current;
-            modeRef.current = 'idle';
-          }
+    const renderCarouselFrame = (now: number, dt: number): boolean => {
+      if (modeRef.current === 'inertia') {
+        positionRef.current += velocityRef.current * dt;
+        velocityRef.current *= Math.exp(-3.4 * dt);
+        if (Math.abs(velocityRef.current) < 0.14) {
+          targetRef.current = Math.round(positionRef.current);
+          modeRef.current = 'settle';
         }
-
-        const pos = positionRef.current;
-        const normalizedNearest = ((Math.round(pos) % total) + total) % total;
-        if (normalizedNearest !== activeIdxRef.current) {
-          activeIdxRef.current = normalizedNearest;
-          setActiveIndex(normalizedNearest);
-        }
-
-        const tSec = now * 0.001;
-        for (let i = 0; i < total; i++) {
-          const itemEl = itemRefs.current[i];
-          if (!itemEl) continue;
-
-          const rel = wrappedDelta(i, pos, total);
-          const absRel = Math.abs(rel);
-
-          const x = rel * spacing;
-          const arcY = Math.pow(Math.min(absRel, 2.5), 1.45) * (tier === 'mobile' ? 14 : 28);
-          const scale =
-            tier === 'mobile'
-              ? Math.max(0.84, 1 - absRel * 0.14)
-              : Math.max(0.56, 1 - absRel * 0.22);
-          const opacity =
-            tier === 'mobile'
-              ? absRel >= 0.72
-                ? 0
-                : Math.max(0, 1 - absRel * 1.45)
-              : absRel > 2.15
-                ? 0
-                : Math.max(0, 1 - absRel * 0.34);
-          const rotY = Math.max(-34, Math.min(34, -rel * 16));
-          const zIndex = Math.round(50 - absRel * 12);
-
-          itemEl.style.transform = `translate3d(${x.toFixed(2)}px, ${arcY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-          itemEl.style.opacity = opacity.toFixed(3);
-          itemEl.style.visibility = opacity <= 0.01 ? 'hidden' : 'visible';
-          itemEl.style.zIndex = String(zIndex);
-          itemEl.style.pointerEvents = opacity > 0.25 ? 'auto' : 'none';
-
-          // Sine-wave floating levitation
-          const bob = prefersReducedMotion
-            ? 0
-            : Math.sin(tSec * 1.9 + i * 1.35) * (absRel < 0.5 ? 7.5 : 4.5);
-          const floatEl = floatRefs.current[i];
-          if (floatEl) {
-            floatEl.style.transform = `translate3d(0, ${bob.toFixed(2)}px, 0)`;
-          }
-
-          // Contact shadow reacts smoothly to floating height
-          const shadowEl = shadowRefs.current[i];
-          if (shadowEl) {
-            const heightFactor = 1 - bob / 28;
-            const sScale = Math.max(0.66, Math.min(1.12, 0.92 * heightFactor));
-            const sOpacity = Math.max(0.24, Math.min(0.68, 0.52 * heightFactor));
-            shadowEl.style.transform = `scale(${sScale.toFixed(3)}, 1)`;
-            shadowEl.style.opacity = (sOpacity * (absRel > 1.8 ? 0.35 : 1)).toFixed(3);
-          }
-
-          // Interactive 2.5D tilt on hovered center shoe
-          const tiltEl = tiltRefs.current[i];
-          if (tiltEl) {
-            const isHovered = hoveredIdxRef.current === i && absRel < 0.45 && modeRef.current !== 'drag';
-            const rx = isHovered ? hoverTiltRef.current.y * 8 : 0;
-            const ry = rotY + (isHovered ? hoverTiltRef.current.x * 12 : 0);
-            tiltEl.style.transform = `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
-          }
+      } else if (modeRef.current === 'settle') {
+        const diff = targetRef.current - positionRef.current;
+        positionRef.current += diff * (prefersReducedMotion ? 1 : 0.11);
+        if (Math.abs(diff) < 0.002) {
+          positionRef.current = targetRef.current;
+          modeRef.current = 'idle';
         }
       }
 
-      rafId = window.requestAnimationFrame(frame);
+      const pos = positionRef.current;
+      const normalizedNearest = ((Math.round(pos) % total) + total) % total;
+      if (normalizedNearest !== activeIdxRef.current) {
+        activeIdxRef.current = normalizedNearest;
+        setActiveIndex(normalizedNearest);
+      }
+
+      const tSec = now * 0.001;
+      for (let i = 0; i < total; i++) {
+        const itemEl = itemRefs.current[i];
+        if (!itemEl) continue;
+
+        const rel = wrappedDelta(i, pos, total);
+        const absRel = Math.abs(rel);
+
+        const x = rel * spacing;
+        const arcY = Math.pow(Math.min(absRel, 2.5), 1.45) * (isMobile ? 14 : 28);
+        const scale = isMobile
+          ? Math.max(0.84, 1 - absRel * 0.14)
+          : Math.max(0.56, 1 - absRel * 0.22);
+        const opacity = isMobile
+          ? absRel >= 0.72
+            ? 0
+            : Math.max(0, 1 - absRel * 1.45)
+          : absRel > 2.15
+            ? 0
+            : Math.max(0, 1 - absRel * 0.34);
+        const rotY = Math.max(-34, Math.min(34, -rel * 16));
+        const zIndex = Math.round(50 - absRel * 12);
+
+        itemEl.style.transform = `translate3d(${x.toFixed(2)}px, ${arcY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+        itemEl.style.opacity = opacity.toFixed(3);
+        itemEl.style.visibility = opacity <= 0.01 ? 'hidden' : 'visible';
+        itemEl.style.zIndex = String(zIndex);
+        itemEl.style.pointerEvents = opacity > 0.25 ? 'auto' : 'none';
+
+        // Disable continuous idle bobbing on mobile for smooth low-end phone performance
+        const bob =
+          prefersReducedMotion || isMobile
+            ? 0
+            : Math.sin(tSec * 1.9 + i * 1.35) * (absRel < 0.5 ? 7.5 : 4.5);
+        const floatEl = floatRefs.current[i];
+        if (floatEl) {
+          floatEl.style.transform = `translate3d(0, ${bob.toFixed(2)}px, 0)`;
+        }
+
+        const shadowEl = shadowRefs.current[i];
+        if (shadowEl) {
+          const heightFactor = 1 - bob / 28;
+          const sScale = Math.max(0.66, Math.min(1.12, 0.92 * heightFactor));
+          const sOpacity = Math.max(0.24, Math.min(0.68, 0.52 * heightFactor));
+          shadowEl.style.transform = `scale(${sScale.toFixed(3)}, 1)`;
+          shadowEl.style.opacity = (sOpacity * (absRel > 1.8 ? 0.35 : 1)).toFixed(3);
+        }
+
+        const tiltEl = tiltRefs.current[i];
+        if (tiltEl) {
+          const isHovered = !isMobile && hoveredIdxRef.current === i && absRel < 0.45 && modeRef.current !== 'drag';
+          const rx = isHovered ? hoverTiltRef.current.y * 8 : 0;
+          const ry = rotY + (isHovered ? hoverTiltRef.current.x * 12 : 0);
+          tiltEl.style.transform = isMobile
+            ? `rotateY(${ry.toFixed(2)}deg)`
+            : `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+        }
+      }
+
+      return modeRef.current !== 'idle' || hoveredIdxRef.current !== null;
     };
 
-    rafId = window.requestAnimationFrame(frame);
-    return () => window.cancelAnimationFrame(rafId);
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      const keepActive = renderCarouselFrame(now, dt);
+      const keepAmbient = !prefersReducedMotion && !isMobile && inViewRef.current && !document.hidden;
+      if ((keepActive || keepAmbient) && !document.hidden && inViewRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      } else {
+        rafIdRef.current = null;
+      }
+    };
+
+    const wakeRaf = () => {
+      if (rafIdRef.current !== null) return;
+      if (document.hidden || !inViewRef.current) return;
+      lastNow = performance.now();
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
+    wakeRafRef.current = wakeRaf;
+
+    // Render initial settled positions immediately
+    renderCarouselFrame(performance.now(), 0.016);
+
+    const onVisibility = () => {
+      if (!document.hidden && inViewRef.current) wakeRaf();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const el = sectionRef.current;
+    let io: IntersectionObserver | null = null;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.some((e) => e.isIntersecting);
+          inViewRef.current = visible;
+          if (visible && !document.hidden) {
+            renderCarouselFrame(performance.now(), 0.016);
+            wakeRaf();
+          }
+        },
+        { rootMargin: '120px 0px' }
+      );
+      io.observe(el);
+    } else {
+      inViewRef.current = true;
+      wakeRaf();
+    }
+
+    return () => {
+      wakeRafRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibility);
+      io?.disconnect();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
   }, [total, tier, prefersReducedMotion]);
 
   const goToIndex = useCallback(
@@ -378,6 +437,7 @@ export function ShoeShowcase3D({
       modeRef.current = 'settle';
       activeIdxRef.current = ((idx % total) + total) % total;
       setActiveIndex(activeIdxRef.current);
+      wakeRafRef.current?.();
     },
     [total]
   );
@@ -434,6 +494,7 @@ export function ShoeShowcase3D({
     drag.lastX = e.clientX;
     drag.lastTime = now;
     positionRef.current = drag.startPos - dx / dragDivisor;
+    wakeRafRef.current?.();
   };
 
   const finishDrag = (e: React.PointerEvent, cancelled = false) => {
@@ -457,6 +518,7 @@ export function ShoeShowcase3D({
     } else {
       modeRef.current = 'inertia';
     }
+    wakeRafRef.current?.();
 
     window.setTimeout(() => {
       didDragRef.current = false;
@@ -469,6 +531,7 @@ export function ShoeShowcase3D({
       positionRef.current += e.deltaX / Math.max(200, BASE_SHOE_SIZE[tier].spacing);
       targetRef.current = Math.round(positionRef.current);
       modeRef.current = 'settle';
+      wakeRafRef.current?.();
     }
   };
 
@@ -655,6 +718,7 @@ export function ShoeShowcase3D({
                   y: ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * -2,
                 };
                 hoveredIdxRef.current = idx;
+                wakeRafRef.current?.();
               }}
               onPointerLeave={() => {
                 if (hoveredIdxRef.current === idx) {
@@ -684,23 +748,22 @@ export function ShoeShowcase3D({
                   ) : (
                     <img
                       src={shoe.image}
+                      srcSet={buildImageSrcSet(shoe.image)}
+                      sizes="(max-width: 639px) 220px, (max-width: 1023px) 280px, 340px"
                       alt={shoe.name}
                       width={shoeW}
                       height={shoeH}
                       draggable={false}
-                      loading="eager"
-                      decoding={isNearby ? 'sync' : 'async'}
-                      fetchPriority={isCenter ? 'high' : isNearby ? 'high' : 'auto'}
+                      loading="lazy"
+                      decoding="async"
+                      fetchPriority={isCenter ? 'high' : 'auto'}
                       referrerPolicy="no-referrer"
                       onError={() =>
                         setFailedImages((prev) => ({ ...prev, [shoe.id]: true }))
                       }
-                      style={
-                        isKnownTransparentCutoutUrl(shoe.image)
-                          ? { filter: SHOE_DROP_SHADOW }
-                          : undefined
-                      }
-                      className="h-full w-full object-contain mix-blend-multiply select-none pointer-events-none"
+                      className={`h-full w-full object-contain mix-blend-multiply select-none pointer-events-none ${
+                        isKnownTransparentCutoutUrl(shoe.image) ? 'cutout-shadow' : ''
+                      }`}
                     />
                   )}
                 </div>
@@ -712,10 +775,10 @@ export function ShoeShowcase3D({
                   shadowRefs.current[idx] = el;
                 }}
                 aria-hidden="true"
-                className="mt-2 h-3.5 w-[68%] rounded-full blur-[7px]"
+                className="mt-2 h-3.5 w-[68%] rounded-full md:blur-[7px]"
                 style={{
                   background:
-                    'radial-gradient(ellipse at center, rgba(0, 0, 0, 0.24) 0%, rgba(0, 0, 0, 0.10) 48%, transparent 78%)',
+                    'radial-gradient(ellipse at center, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.08) 48%, transparent 78%)',
                 }}
               />
             </div>
@@ -738,10 +801,11 @@ export function ShoeShowcase3D({
                   type="button"
                   aria-label={`View ${s.name}`}
                   onClick={() => goToIndex(idx)}
-                  className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                  style={{ transform: idx === activeIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
+                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
                     idx === activeIndex
-                      ? 'w-7 bg-[#1F2937]'
-                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
+                      ? 'bg-[#1F2937] opacity-100'
+                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
                   }`}
                 />
               ))}

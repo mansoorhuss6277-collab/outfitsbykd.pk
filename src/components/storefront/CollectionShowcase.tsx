@@ -41,6 +41,7 @@ const DRESS_DROP_SHADOW = [
   'drop-shadow(4px 8px 10px rgba(0, 0, 0, 0.10))',
   'drop-shadow(1px 2px 3px rgba(0, 0, 0, 0.06))',
 ].join(' ');
+const MOBILE_DRESS_DROP_SHADOW = 'drop-shadow(3px 6px 8px rgba(0, 0, 0, 0.12))';
 const DETAILS_VIEWER_SHADOW = 'drop-shadow(6px 8px 6px rgba(0,0,0,0.16))';
 const DEFAULT_GLOW_COLOR = '#c2185b';
 const FALLBACK_GLOW_BY_TOKEN: Record<string, string> = {
@@ -411,25 +412,53 @@ export function CollectionShowcase({
     };
   }, [dressesProp]);
 
-  // Preload all garment side, front, and empty-hanger WebP images immediately in parallel
+  // Preload garment WebP images lazily when nearing viewport (keeps initial mobile paint fast)
   useEffect(() => {
     if (typeof window === 'undefined' || dresses.length === 0) return;
-    const urls = new Set<string>([EMPTY_HANGER_URL]);
-    dresses.forEach((d) => {
-      if (d.sideImage) urls.add(d.sideImage);
-      if (d.frontImage) urls.add(d.frontImage);
-    });
+    const el = showcaseRootRef.current;
+    let started = false;
     const imgs: HTMLImageElement[] = [];
-    urls.forEach((src) => {
-      if (preloadedUrlsRef.current.has(src)) return;
-      preloadedUrlsRef.current.add(src);
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.decoding = 'async';
-      img.src = src;
-      imgs.push(img);
-    });
+
+    const runPreload = () => {
+      if (started) return;
+      started = true;
+      const isMobile = window.innerWidth < 640;
+      const urls = new Set<string>([EMPTY_HANGER_URL]);
+      dresses.forEach((d) => {
+        if (d.sideImage) urls.add(d.sideImage);
+        if (d.frontImage) urls.add(d.frontImage);
+      });
+      urls.forEach((raw) => {
+        const src =
+          isMobile && /\/src\/assets\/images\/cutout_[a-z_]+\.webp/i.test(raw) && !/hanger_empty/i.test(raw)
+            ? raw.replace(/\.webp(\?.*)?$/i, '-sm.webp$1')
+            : raw;
+        if (preloadedUrlsRef.current.has(src)) return;
+        preloadedUrlsRef.current.add(src);
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.src = src;
+        imgs.push(img);
+      });
+    };
+
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      runPreload();
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          runPreload();
+          io.disconnect();
+        }
+      },
+      { rootMargin: '360px 0px' }
+    );
+    io.observe(el);
     return () => {
+      io.disconnect();
       imgs.length = 0;
     };
   }, [dresses]);
@@ -965,12 +994,12 @@ export function CollectionShowcase({
 
     const tick = (now: number) => {
       const p = physRef.current;
-      const { prefersReducedMotion: reduced } = renderStateRef.current;
+      const { prefersReducedMotion: reduced, viewportTier: activeTier } = renderStateRef.current;
       const dt = Math.min(0.05, Math.max(0.001, (now - p.lastTime) / 1000));
       p.lastTime = now;
 
       const keepTurning = renderFrame(now, dt);
-      const keepSwaying = !reduced && inViewRef.current && !document.hidden;
+      const keepSwaying = !reduced && activeTier !== 'mobile' && inViewRef.current && !document.hidden;
       if (keepTurning || keepSwaying) {
         p.rafId = window.requestAnimationFrame(tick);
       } else {
@@ -2110,8 +2139,12 @@ export function CollectionShowcase({
                         <img
                           src={EMPTY_HANGER_URL}
                           alt="Empty wooden hanger"
+                          width={cardWidth}
+                          height={cardHeight}
+                          loading="lazy"
+                          decoding="async"
                           draggable={false}
-                          style={{ filter: DRESS_DROP_SHADOW }}
+                          style={{ filter: viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW }}
                           className="h-full w-full object-contain select-none pointer-events-none"
                         />
                       </div>
@@ -2133,9 +2166,9 @@ export function CollectionShowcase({
                             cardWidth={cardWidth}
                             cardHeight={cardHeight}
                             hookOffsetY={hookOffsetY}
-                            eager
+                            eager={false}
                             fetchPriority={Math.abs(dressIdx - computedInitialIdx) <= 2 ? 'high' : 'auto'}
-                            dropShadow={DRESS_DROP_SHADOW}
+                            dropShadow={viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW}
                           />
                         </div>
                         <div
@@ -2154,10 +2187,10 @@ export function CollectionShowcase({
                             cardWidth={cardWidth}
                             cardHeight={cardHeight}
                             hookOffsetY={hookOffsetY}
-                            eager
+                            eager={false}
                             fetchPriority={hoveredDressIdx === dressIdx || touchActiveKey === slotKey ? 'high' : 'auto'}
                             shouldLoad
-                            dropShadow={DRESS_DROP_SHADOW}
+                            dropShadow={viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW}
                           />
                         </div>
                       </>
@@ -2192,10 +2225,11 @@ export function CollectionShowcase({
                   type="button"
                   aria-label={`View ${d.name}`}
                   onClick={() => goToDressIndex(idx)}
-                  className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                  style={{ transform: idx === selectedIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
+                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
                     idx === selectedIndex
-                      ? 'w-7 bg-[#1F2937]'
-                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
+                      ? 'bg-[#1F2937] opacity-100'
+                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
                   }`}
                 />
               ))}
@@ -2439,6 +2473,8 @@ export function CollectionShowcase({
                 <img
                   src={buySnapshot.dress.frontImage}
                   alt=""
+                  width={cardWidth}
+                  height={cardHeight}
                   draggable={false}
                   style={{ clipPath: 'inset(13.15% 0 0 0)' }}
                   className="h-full w-full object-contain select-none"

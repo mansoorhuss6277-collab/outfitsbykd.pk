@@ -190,10 +190,12 @@ function HeroBannerSlider({ section, navigate }: { section: HomepageSection; nav
         {displayDesktop ? (
           <img
             src={optimizeImageUrl(displayDesktop, 1440)}
-            srcSet={buildImageSrcSet(displayDesktop, [768, 1024, 1280, 1440, 1920])}
+            srcSet={buildImageSrcSet(displayDesktop, [640, 1024, 1376])}
             sizes="100vw"
+            width={1376}
+            height={768}
             alt={slide.heading || section.title}
-            loading="eager"
+            loading={isFirstInitial ? 'eager' : 'lazy'}
             decoding={isFirstInitial ? 'sync' : 'async'}
             fetchPriority={isFirstInitial ? 'high' : 'auto'}
             referrerPolicy="no-referrer"
@@ -212,11 +214,13 @@ function HeroBannerSlider({ section, navigate }: { section: HomepageSection; nav
         {/* Mobile hero image */}
         {displayMobile ? (
           <img
-            src={optimizeImageUrl(displayMobile, 768)}
-            srcSet={buildImageSrcSet(displayMobile, [400, 640, 768, 960])}
+            src={optimizeImageUrl(displayMobile, 640)}
+            srcSet={buildImageSrcSet(displayMobile, [640, 1024, 1376])}
             sizes="100vw"
+            width={640}
+            height={853}
             alt={slide.heading || section.title}
-            loading="eager"
+            loading={isFirstInitial ? 'eager' : 'lazy'}
             decoding={isFirstInitial ? 'sync' : 'async'}
             fetchPriority={isFirstInitial ? 'high' : 'auto'}
             referrerPolicy="no-referrer"
@@ -337,8 +341,9 @@ function HeroBannerSlider({ section, navigate }: { section: HomepageSection; nav
               type="button"
               aria-label={`Go to slide ${idx + 1}`}
               onClick={() => goToSlide(idx, idx > slideIdx ? 'next' : 'prev')}
-              className={`h-1 rounded-full transition-all cursor-pointer ${
-                idx === slideIdx ? 'w-8 bg-[#1F2937]' : 'w-3 bg-[#1F2937]/25 hover:bg-[#1F2937]/60'
+              style={{ transform: idx === slideIdx ? 'scaleX(1)' : 'scaleX(0.375)' }}
+              className={`h-1 w-8 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
+                idx === slideIdx ? 'bg-[#1F2937] opacity-100' : 'bg-[#1F2937] opacity-25 hover:opacity-60'
               }`}
             />
           ))}
@@ -644,12 +649,15 @@ export function HomePage() {
                               key={col.id}
                               type="button"
                               onClick={() => navigate(`/collections/${col.slug}`)}
-                              className="group flex flex-col overflow-hidden rounded-xl border border-[#E2E4E8] bg-white text-left cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-[#C7CBD1] hover:shadow-[0_6px_18px_rgba(0,0,0,0.06)] transition-all"
+                              className="group flex flex-col overflow-hidden rounded-xl border border-[#E2E4E8] bg-white text-left cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-[#C7CBD1] md:hover:shadow-[0_6px_18px_rgba(0,0,0,0.06)] transition-colors"
                             >
                               <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#EFEFF2]">
                                 <ProductImage
                                   src={col.image}
                                   alt={col.title}
+                                  width={420}
+                                  height={560}
+                                  sizes="(max-width: 767px) 50vw, 25vw"
                                   fit={isContainedCol ? 'contain' : 'cover'}
                                   isFootwear={isFootwearCol}
                                   autoContainWide
@@ -657,8 +665,8 @@ export function HomePage() {
                                   className="h-full w-full"
                                   imgClassName={
                                     isContainedCol
-                                      ? 'transition-transform duration-700 ease-out group-hover:scale-[1.04]'
-                                      : 'collection-desktop-tablet-img transition-transform duration-700 ease-out group-hover:scale-105'
+                                      ? 'transition-transform duration-500 ease-out group-hover:scale-[1.04]'
+                                      : 'collection-desktop-tablet-img transition-transform duration-500 ease-out group-hover:scale-105'
                                   }
                                 />
                               </div>
@@ -861,9 +869,9 @@ export function HomePage() {
                             key={post.id}
                             type="button"
                             onClick={() => navigate(`/blog/${post.slug}`)}
-                            className="group flex gap-4 rounded-xl border border-[#E8E8E8] bg-white p-3 text-left hover:border-[#D1D5DB] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all w-full cursor-pointer"
+                            className="group flex gap-4 rounded-xl border border-[#E8E8E8] bg-white p-3 text-left hover:border-[#D1D5DB] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors w-full cursor-pointer"
                           >
-                            <ProductImage src={post.cover_image} alt={post.title} className="h-20 w-24 shrink-0 rounded-lg" />
+                            <ProductImage src={post.cover_image} alt={post.title} width={96} height={80} sizes="96px" className="h-20 w-24 shrink-0 rounded-lg" />
                             <div className="min-w-0 space-y-1">
                               <p className="text-[11px] uppercase tracking-wider text-[#6B7280]">{post.author}</p>
                               <h3 className="text-sm font-semibold text-[#1F2937] group-hover:text-[#4B5563] line-clamp-2 transition-colors">

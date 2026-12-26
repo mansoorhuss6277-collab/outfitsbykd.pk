@@ -83,6 +83,8 @@ export function StoreFooter() {
                 <img
                   src={footerLogoUrl}
                   alt={footerLogoText}
+                  width={40}
+                  height={40}
                   onError={() => setFailedLogoUrl(footerLogoUrl)}
                   loading="lazy"
                   decoding="async"

@@ -28,10 +28,24 @@ export function StoreHeader() {
   const showHeaderLogo = Boolean(headerLogoUrl && headerLogoUrl !== failedLogoUrl);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 12);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    if (typeof IntersectionObserver === 'undefined') return;
+    const sentinel = document.createElement('div');
+    sentinel.setAttribute('aria-hidden', 'true');
+    sentinel.style.cssText = 'position:absolute;top:12px;left:0;width:1px;height:1px;pointer-events:none;';
+    document.body.appendChild(sentinel);
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setScrolled(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+      },
+      { threshold: 0 }
+    );
+    io.observe(sentinel);
+    return () => {
+      io.disconnect();
+      sentinel.remove();
+    };
   }, []);
 
   const announcementMessage =
@@ -157,8 +171,8 @@ export function StoreHeader() {
 
       {/* White Boutique Header */}
       <header
-        className={`relative border-b border-[#E8E8E8] transition-all duration-200 ${
-          scrolled ? 'bg-white/95 backdrop-blur-md shadow-[0_2px_12px_rgba(0,0,0,0.03)]' : 'bg-white'
+        className={`relative border-b border-[#E8E8E8] transition-colors duration-200 ${
+          scrolled ? 'bg-white md:bg-white/95 md:backdrop-blur-md shadow-[0_2px_12px_rgba(0,0,0,0.03)]' : 'bg-white'
         }`}
         onMouseLeave={() => setMegaOpenId(null)}
       >
@@ -184,6 +198,8 @@ export function StoreHeader() {
                 <img
                   src={headerLogoUrl}
                   alt={settings?.logo_text || 'Outfits By KD'}
+                  width={36}
+                  height={36}
                   onError={() => setFailedLogoUrl(headerLogoUrl)}
                   decoding="async"
                   className="h-8 w-8 md:h-9 md:w-9 shrink-0 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
@@ -313,7 +329,7 @@ export function StoreHeader() {
                           className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] text-left cursor-pointer"
                         >
                           <ProductImage src={feat.featured_image} alt={feat.label} className="h-full w-full transition-transform duration-500 group-hover:scale-105" />
-                          <div className="absolute inset-x-0 bottom-0 bg-white/90 backdrop-blur-xs border-t border-[#E8E8E8] px-3.5 py-2.5">
+                          <div className="absolute inset-x-0 bottom-0 bg-white/95 md:bg-white/90 md:backdrop-blur-xs border-t border-[#E8E8E8] px-3.5 py-2.5">
                             <span className="text-xs font-semibold text-[#1F2937]">
                               {feat.label}
                             </span>
@@ -330,7 +346,7 @@ export function StoreHeader() {
 
       {/* Mobile Slide-In Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden bg-black/30 backdrop-blur-[1px]">
+        <div className="fixed inset-0 z-50 flex md:hidden bg-black/40">
           <div className="w-80 max-w-[85vw] bg-white h-full flex flex-col border-r border-[#E8E8E8] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E8E8E8] px-5 py-4">
               <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-wider text-[#1F2937]">
@@ -338,6 +354,8 @@ export function StoreHeader() {
                   <img
                     src={headerLogoUrl}
                     alt={settings?.logo_text || 'Outfits By KD'}
+                    width={32}
+                    height={32}
                     onError={() => setFailedLogoUrl(headerLogoUrl)}
                     decoding="async"
                     className="h-8 w-8 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
