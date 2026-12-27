@@ -987,6 +987,103 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     return json({ ok: true }, 200, {}, ctx.request);
   }
 
+  // Permanent member / manager / staff / invitation deletion (owner only)
+  const deleteStaffMatch = sub.match(/^staff\/(\d+)$/);
+  if (deleteStaffMatch && method === 'DELETE') {
+    if (staff.role !== 'owner') {
+      return errorJson('Only store owners can permanently delete team members.', 403, ctx.request);
+    }
+    const targetStaffId = Number(deleteStaffMatch[1]);
+    if (!Number.isInteger(targetStaffId) || targetStaffId <= 0) {
+      return errorJson('Invalid team member ID.', 400, ctx.request);
+    }
+
+    const { data: targetStaff, error: lookupErr } = await db
+      .from('staff_users')
+      .select('id, name, email, role, is_active')
+      .eq('id', targetStaffId)
+      .maybeSingle();
+    if (lookupErr) return errorJson(lookupErr.message, 500, ctx.request);
+    if (!targetStaff) return errorJson('Team member not found.', 404, ctx.request);
+
+    const targetEmail = String(targetStaff.email || '').trim().toLowerCase();
+    const actingEmail = String(staff.email || '').trim().toLowerCase();
+
+    // Prevent the currently signed-in owner from deleting their own account
+    if (staff.id === targetStaffId || (staff.id !== 0 && targetEmail && targetEmail === actingEmail)) {
+      return errorJson('You cannot delete your own active owner account.', 400, ctx.request);
+    }
+
+    // Prevent deleting the last active owner when logged in as a DB-backed owner
+    if (staff.id !== 0 && targetStaff.role === 'owner' && Number(targetStaff.is_active) === 1) {
+      const { count: ownerCount, error: countErr } = await db
+        .from('staff_users')
+        .select('id', { count: 'exact', head: true })
+        .eq('role', 'owner')
+        .eq('is_active', 1);
+      if (countErr) return errorJson(countErr.message, 500, ctx.request);
+      if ((ownerCount ?? 0) <= 1) {
+        return errorJson('Cannot delete the only active owner account.', 409, ctx.request);
+      }
+    }
+
+    // Remove linked invitation records (by staff_id and case-insensitive email) so no stale invites remain
+    const { error: invDelByIdErr } = await db.from('staff_invitations').delete().eq('staff_id', targetStaffId);
+    if (invDelByIdErr && !isInvitationTableMissingError(invDelByIdErr)) {
+      return errorJson(invDelByIdErr.message, 500, ctx.request);
+    }
+    const escapedTargetEmail = targetEmail.replace(/[\\%_]/g, '\\$&');
+    if (targetEmail) {
+      const { error: invDelByEmailErr } = await db.from('staff_invitations').delete().ilike('email', escapedTargetEmail);
+      if (invDelByEmailErr && !isInvitationTableMissingError(invDelByEmailErr)) {
+        return errorJson(invDelByEmailErr.message, 500, ctx.request);
+      }
+    }
+
+    // Permanently delete the staff_users record (immediately invalidates any existing sessions)
+    const { error: staffDelErr } = await db.from('staff_users').delete().eq('id', targetStaffId);
+    if (staffDelErr) return errorJson(staffDelErr.message, 500, ctx.request);
+
+    // Best-effort cleanup of matching Supabase Auth user (only if no customer account shares this email)
+    if (targetEmail) {
+      try {
+        const { data: customerRow } = await db
+          .from('customers')
+          .select('id')
+          .ilike('email', escapedTargetEmail)
+          .maybeSingle();
+        if (!customerRow?.id) {
+          let page = 1;
+          while (page <= 10) {
+            const { data: authList, error: listErr } = await db.auth.admin.listUsers({ page, perPage: 200 });
+            if (listErr || !authList?.users?.length) break;
+            const matched = authList.users.find(
+              (u) => String(u.email || '').trim().toLowerCase() === targetEmail
+            );
+            if (matched?.id) {
+              await db.auth.admin.deleteUser(matched.id);
+              break;
+            }
+            if (authList.users.length < 200) break;
+            page += 1;
+          }
+        }
+      } catch {
+        // Non-blocking: staff_users row is already permanently removed
+      }
+    }
+
+    await recordAudit(
+      ctx.env,
+      staff,
+      'delete_staff',
+      'staff',
+      targetStaffId,
+      `${targetEmail} (${String(targetStaff.role || 'staff')})`
+    );
+    return json({ ok: true, deletedId: targetStaffId, email: targetEmail }, 200, {}, ctx.request);
+  }
+
   // --- Safe Idempotent Seed Endpoint ---
   if (sub === 'seed' && method === 'POST') {
     const inserted: Record<string, number> = {

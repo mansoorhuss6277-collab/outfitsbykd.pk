@@ -2717,6 +2717,11 @@ export function AdminPage() {
                     {(settingsData.staff || []).map((st: StaffUser) => {
                       const invStatus = st.invitation_status || (st.is_active === 0 ? 'pending' : 'accepted');
                       const isAccepted = invStatus === 'accepted' && st.is_active !== 0;
+                      const isSelf =
+                        staff.id === st.id ||
+                        (staff.id !== 0 &&
+                          Boolean(st.email) &&
+                          String(st.email).trim().toLowerCase() === String(staff.email || '').trim().toLowerCase());
                       const badgeMeta: { label: string; className: string } =
                         invStatus === 'accepted'
                           ? { label: 'Accepted', className: 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]' }
@@ -2745,6 +2750,11 @@ export function AdminPage() {
                                 <AdminBadge tone="neutral" className="text-[10px] py-0.5 capitalize">
                                   {st.role}
                                 </AdminBadge>
+                                {isSelf && (
+                                  <span className="inline-flex items-center rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-1.5 py-0.5 text-[10px] font-medium text-[#4B5563]">
+                                    You
+                                  </span>
+                                )}
                                 {!isAccepted && st.invitation_attempts ? (
                                   <span className="text-[10px] text-[#6B7280]">
                                     {st.invitation_attempts} attempt{st.invitation_attempts === 1 ? '' : 's'}
@@ -2768,104 +2778,117 @@ export function AdminPage() {
                               </div>
                             </div>
 
-                            {staff.role === 'owner' && !isAccepted && (
+                            {staff.role === 'owner' && (!isAccepted || !isSelf) && (
                               <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  disabled={resendingStaffId === st.id || revokingStaffId === st.id}
-                                  onClick={async () => {
-                                    setResendingStaffId(st.id);
-                                    setLastInviteFeedback(null);
-                                    setCopiedInviteUrl(false);
-                                    try {
-                                      const res = await apiFetch<any>(`/api/admin/staff/${st.id}/resend-invite`, {
-                                        method: 'POST',
-                                        authScope: 'admin',
-                                      });
-                                      if (res?.emailSent) {
-                                        setLastInviteFeedback({
-                                          email: st.email,
-                                          status: 'sent',
-                                          provider: res.provider,
+                                {!isAccepted && (
+                                  <button
+                                    type="button"
+                                    disabled={resendingStaffId === st.id || revokingStaffId === st.id}
+                                    onClick={async () => {
+                                      setResendingStaffId(st.id);
+                                      setLastInviteFeedback(null);
+                                      setCopiedInviteUrl(false);
+                                      try {
+                                        const res = await apiFetch<any>(`/api/admin/staff/${st.id}/resend-invite`, {
+                                          method: 'POST',
+                                          authScope: 'admin',
                                         });
-                                        showToast(`Invitation resent to ${st.email}`, 'success');
-                                      } else {
+                                        if (res?.emailSent) {
+                                          setLastInviteFeedback({
+                                            email: st.email,
+                                            status: 'sent',
+                                            provider: res.provider,
+                                          });
+                                          showToast(`Invitation resent to ${st.email}`, 'success');
+                                        } else {
+                                          setLastInviteFeedback({
+                                            email: st.email,
+                                            status: 'failed',
+                                            provider: res?.provider,
+                                            error: res?.error || 'Could not deliver invitation email.',
+                                            inviteUrl: res?.inviteUrl,
+                                          });
+                                          showToast('Resend failed — see error details', 'error');
+                                        }
+                                        await loadTab();
+                                      } catch (err: any) {
+                                        const errMsg = err?.message || 'Could not resend invitation.';
                                         setLastInviteFeedback({
                                           email: st.email,
                                           status: 'failed',
-                                          provider: res?.provider,
-                                          error: res?.error || 'Could not deliver invitation email.',
-                                          inviteUrl: res?.inviteUrl,
+                                          error: errMsg,
                                         });
-                                        showToast('Resend failed — see error details', 'error');
+                                        showToast(errMsg, 'error');
+                                      } finally {
+                                        setResendingStaffId(null);
                                       }
-                                      await loadTab();
-                                    } catch (err: any) {
-                                      const errMsg = err?.message || 'Could not resend invitation.';
-                                      setLastInviteFeedback({
-                                        email: st.email,
-                                        status: 'failed',
-                                        error: errMsg,
-                                      });
-                                      showToast(errMsg, 'error');
-                                    } finally {
-                                      setResendingStaffId(null);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-[#E8E8E8] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 cursor-pointer"
-                                >
-                                  {resendingStaffId === st.id ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <RefreshCw className="h-3 w-3" />
-                                  )}
-                                  Resend Invitation
-                                </button>
-
-                                {confirmRevokeStaffId === st.id ? (
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={revokingStaffId === st.id}
-                                      onClick={async () => {
-                                        setRevokingStaffId(st.id);
-                                        try {
-                                          await apiFetch(`/api/admin/staff/${st.id}/invite`, {
-                                            method: 'DELETE',
-                                            authScope: 'admin',
-                                          });
-                                          showToast('Invitation revoked', 'success');
-                                          setConfirmRevokeStaffId(null);
-                                          await loadTab();
-                                        } catch (err: any) {
-                                          showToast(err?.message || 'Could not revoke invitation', 'error');
-                                        } finally {
-                                          setRevokingStaffId(null);
-                                        }
-                                      }}
-                                      className="inline-flex items-center rounded-md border border-[#FECACA] bg-[#DC2626] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer"
-                                    >
-                                      {revokingStaffId === st.id ? 'Removing…' : 'Confirm'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmRevokeStaffId(null)}
-                                      className="inline-flex items-center rounded-md border border-[#E8E8E8] bg-white px-2 py-1 text-[11px] font-medium text-[#4B5563] hover:bg-[#F7F7F8] cursor-pointer"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmRevokeStaffId(st.id)}
-                                    title="Revoke invitation"
-                                    aria-label={`Revoke invitation for ${st.email}`}
-                                    className="inline-flex items-center rounded-md border border-[#FECACA] bg-white p-1.5 text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#E8E8E8] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 cursor-pointer"
                                   >
-                                    <Trash2 className="h-3 w-3" />
+                                    {resendingStaffId === st.id ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <RefreshCw className="h-3 w-3" />
+                                    )}
+                                    Resend Invitation
                                   </button>
                                 )}
+
+                                {!isSelf &&
+                                  (confirmRevokeStaffId === st.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={revokingStaffId === st.id}
+                                        onClick={async () => {
+                                          setRevokingStaffId(st.id);
+                                          try {
+                                            await apiFetch(`/api/admin/staff/${st.id}`, {
+                                              method: 'DELETE',
+                                              authScope: 'admin',
+                                            });
+                                            if (
+                                              lastInviteFeedback &&
+                                              lastInviteFeedback.email.trim().toLowerCase() ===
+                                                String(st.email || '').trim().toLowerCase()
+                                            ) {
+                                              setLastInviteFeedback(null);
+                                            }
+                                            showToast(`${st.name} permanently deleted`, 'success');
+                                            setConfirmRevokeStaffId(null);
+                                            await loadTab();
+                                          } catch (err: any) {
+                                            showToast(err?.message || 'Could not delete team member', 'error');
+                                          } finally {
+                                            setRevokingStaffId(null);
+                                          }
+                                        }}
+                                        className="inline-flex items-center rounded-md border border-[#FECACA] bg-[#DC2626] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer"
+                                      >
+                                        {revokingStaffId === st.id ? 'Deleting…' : 'Delete Permanently'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmRevokeStaffId(null)}
+                                        className="inline-flex items-center rounded-md border border-[#E8E8E8] bg-white px-2 py-1 text-[11px] font-medium text-[#4B5563] hover:bg-[#F7F7F8] cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRevokeStaffId(st.id)}
+                                      title={isAccepted ? 'Delete member permanently' : 'Delete invitation'}
+                                      aria-label={`Delete ${st.name} (${st.email}) permanently`}
+                                      className={`inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-white text-[11px] font-medium text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer ${
+                                        isAccepted ? 'px-2 py-1' : 'p-1.5'
+                                      }`}
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      {isAccepted && <span>Delete</span>}
+                                    </button>
+                                  ))}
                               </div>
                             )}
                           </div>
