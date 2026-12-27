@@ -39,22 +39,6 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       db.from('blog_posts').select('*').order('id', { ascending: false }).limit(4),
     ]);
 
-    const failedSlices: string[] = [];
-    if (featuredRes.error) failedSlices.push('featuredProducts');
-    if (newRes.error) failedSlices.push('newArrivals');
-    if (bestRes.error) failedSlices.push('bestSellers');
-    if (reviewsRes.error) failedSlices.push('reviews');
-    if (blogRes.error) failedSlices.push('blogPosts');
-
-    if (featuredRes.error && newRes.error && bestRes.error) {
-      return json(
-        { error: 'Temporarily unable to load storefront catalog.', degraded: true, failedSlices },
-        503,
-        NO_STORE_HEADERS,
-        ctx.request
-      );
-    }
-
     const featuredRows = !featuredRes.error && Array.isArray(featuredRes.data) ? featuredRes.data : [];
     const newRows = !newRes.error && Array.isArray(newRes.data) ? newRes.data : [];
     const bestRows = !bestRes.error && Array.isArray(bestRes.data) ? bestRes.data : [];
@@ -76,27 +60,20 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       }
     }
 
-    const uniqueRowsMap = new Map<number, any>();
-    for (const p of [...featuredRows, ...newRows, ...bestRows]) {
-      const id = Number(p?.id || 0);
-      if (id > 0 && !uniqueRowsMap.has(id)) {
-        uniqueRowsMap.set(id, p);
-      }
-    }
-    const hydratedAll = uniqueRowsMap.size > 0 ? await hydrateProducts(ctx.env, [...uniqueRowsMap.values()]) : [];
-    const hydratedById = new Map<number, any>(hydratedAll.map((p: any) => [Number(p.id), p]));
-
-    const featuredProducts = featuredRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
-    const newArrivals = newRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
-    const bestSellers = bestRows.map((r: any) => hydratedById.get(Number(r.id))).filter(Boolean);
+    const [featuredProducts, newArrivals, bestSellers] = await Promise.all([
+      featuredRows.length ? hydrateProducts(ctx.env, featuredRows) : Promise.resolve([]),
+      newRows.length ? hydrateProducts(ctx.env, newRows) : Promise.resolve([]),
+      bestRows.length ? hydrateProducts(ctx.env, bestRows) : Promise.resolve([]),
+    ]);
 
     const finalFeatured = featuredProducts.length > 0 ? featuredProducts : bestSellers.slice(0, 4);
     const finalNew = newArrivals.length > 0 ? newArrivals : bestSellers.slice(0, 4);
 
+    const degraded = Boolean(featuredRes.error && newRes.error && bestRes.error);
+
     return json(
       {
-        degraded: failedSlices.length > 0,
-        failedSlices,
+        degraded,
         featuredProducts: finalFeatured,
         newArrivals: finalNew,
         bestSellers,
@@ -116,11 +93,6 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json(
-      { error: 'Temporarily unable to load storefront catalog.', degraded: true },
-      503,
-      NO_STORE_HEADERS,
-      ctx.request
-    );
+    return json({ degraded: true, featuredProducts: [], newArrivals: [], bestSellers: [], reviews: [], blogPosts: [] }, 200, NO_STORE_HEADERS, ctx.request);
   }
 });

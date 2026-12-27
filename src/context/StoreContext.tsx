@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiFetch, setCustomerMemoryToken } from '../utils/api';
-import { APP_BUILD_ID, BOOTSTRAP_CACHE_KEY, CACHE_TTL_MS } from '../utils/buildSync';
 import { trackAnalyticsEvent, TRANSLATIONS } from '../utils/format';
 import {
   SEED_COLLECTIONS,
@@ -19,6 +18,7 @@ import type {
   MenuItem,
   Product,
   ProductVariant,
+  SaleHighlight,
   ShippingZone,
   SiteSettings,
 } from '../types/store';
@@ -27,6 +27,13 @@ export interface ToastItem {
   id: string;
   message: string;
   tone?: 'neutral' | 'success' | 'error';
+}
+
+export interface TakenItemMeta {
+  key: string;
+  productId?: number | null;
+  variantId?: number | null;
+  slug?: string;
 }
 
 interface StoreContextValue {
@@ -40,6 +47,7 @@ interface StoreContextValue {
   homepageSections: HomepageSection[];
   collections: Collection[];
   shippingZones: ShippingZone[];
+  saleHighlights: SaleHighlight[];
   customer: CustomerUser | null;
   guestSessionId: string;
   setCustomer: (c: CustomerUser | null, token?: string | null) => void;
@@ -55,6 +63,10 @@ interface StoreContextValue {
   updateCartQuantity: (variantId: number, quantity: number) => void;
   removeFromCart: (variantId: number) => void;
   clearCart: () => void;
+  takenItems: Record<string, TakenItemMeta>;
+  markItemTaken: (key: string, meta?: Omit<TakenItemMeta, 'key'>) => void;
+  releaseItemTaken: (key: string) => void;
+  isItemTaken: (key: string) => boolean;
   cartDrawerOpen: boolean;
   setCartDrawerOpen: (open: boolean) => void;
   searchOpen: boolean;
@@ -150,14 +162,15 @@ function getOrEnsureHistoryKey(): string {
 
 type PendingScrollAction = { type: 'top' } | { type: 'restore'; y: number } | null;
 
+const BOOTSTRAP_CACHE_KEY = 'obkd_bootstrap_cache_v1';
+
 interface CachedBootstrapSnapshot {
-  buildId?: string;
-  fetchedAt?: number;
   settings: SiteSettings;
   menus: { header: MenuItem[]; footerShop: MenuItem[]; footerHelp: MenuItem[] };
   homepageSections: HomepageSection[];
   collections: Collection[];
   shippingZones: ShippingZone[];
+  saleHighlights?: SaleHighlight[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, any> {
@@ -169,13 +182,7 @@ function readBootstrapCache(): CachedBootstrapSnapshot | null {
     const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (
-      !isPlainObject(parsed) ||
-      !isPlainObject(parsed.settings) ||
-      parsed.buildId !== APP_BUILD_ID ||
-      typeof parsed.fetchedAt !== 'number' ||
-      Date.now() - parsed.fetchedAt > CACHE_TTL_MS
-    ) {
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.settings)) {
       window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
       return null;
     }
@@ -210,6 +217,7 @@ function readBootstrapCache(): CachedBootstrapSnapshot | null {
       homepageSections: homepageSections.length > 0 ? (homepageSections as HomepageSection[]) : SEED_HOMEPAGE_SECTIONS,
       collections: collections.length > 0 ? (collections as Collection[]) : SEED_COLLECTIONS,
       shippingZones: shippingZones.length > 0 ? (shippingZones as ShippingZone[]) : SEED_SHIPPING_ZONES,
+      saleHighlights: Array.isArray(parsed.saleHighlights) ? (parsed.saleHighlights.filter(isPlainObject) as SaleHighlight[]) : [],
     };
   } catch {
     try {
@@ -223,10 +231,7 @@ function readBootstrapCache(): CachedBootstrapSnapshot | null {
 
 function writeBootstrapCache(snapshot: CachedBootstrapSnapshot): void {
   try {
-    window.localStorage.setItem(
-      BOOTSTRAP_CACHE_KEY,
-      JSON.stringify({ ...snapshot, buildId: APP_BUILD_ID, fetchedAt: Date.now() })
-    );
+    window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota / privacy mode errors
   }
@@ -268,6 +273,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [shippingZones, setShippingZones] = useState<ShippingZone[]>(
     () => (initialBootstrap?.shippingZones?.length ? initialBootstrap.shippingZones : SEED_SHIPPING_ZONES)
   );
+  const [saleHighlights, setSaleHighlights] = useState<SaleHighlight[]>(
+    () => (Array.isArray(initialBootstrap?.saleHighlights) ? initialBootstrap.saleHighlights : [])
+  );
   const [customer, setCustomerState] = useState<CustomerUser | null>(null);
   const [guestSessionId, setGuestSessionId] = useState<string>('');
   const guestSidRef = useRef<string>('');
@@ -285,6 +293,83 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [currency, setCurrency] = useState<CurrencyCode>('PKR');
   const [lang, setLangState] = useState<LangCode>('en');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const TAKEN_STORAGE_KEY = 'obkd_taken_items_v1';
+  const [takenItems, setTakenItems] = useState<Record<string, TakenItemMeta>>(() => {
+    try {
+      const raw = window.localStorage.getItem(TAKEN_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, TakenItemMeta>)
+        : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const persistTakenItems = useCallback((next: Record<string, TakenItemMeta>) => {
+    try {
+      window.localStorage.setItem(TAKEN_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const markItemTaken = useCallback(
+    (key: string, meta?: Omit<TakenItemMeta, 'key'>) => {
+      if (!key) return;
+      setTakenItems((prev) => {
+        const next = {
+          ...prev,
+          [key]: { key, ...meta },
+        };
+        persistTakenItems(next);
+        return next;
+      });
+    },
+    [persistTakenItems]
+  );
+
+  const releaseItemTaken = useCallback(
+    (key: string) => {
+      if (!key) return;
+      setTakenItems((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        persistTakenItems(next);
+        return next;
+      });
+    },
+    [persistTakenItems]
+  );
+
+  const releaseTakenByCartItem = useCallback(
+    (item: CartItem | undefined) => {
+      if (!item) return;
+      setTakenItems((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [k, meta] of Object.entries(prev)) {
+          const matchVariant = meta.variantId != null && Number(meta.variantId) === Number(item.variant_id);
+          const matchProduct = meta.productId != null && Number(meta.productId) === Number(item.product_id);
+          const matchSlug = Boolean(meta.slug && item.slug && meta.slug === item.slug);
+          const matchKeySlug = Boolean(item.slug && (k === item.slug || k.endsWith(`:${item.slug}`)));
+          if (matchVariant || matchProduct || matchSlug || matchKeySlug) {
+            delete next[k];
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        persistTakenItems(next);
+        return next;
+      });
+    },
+    [persistTakenItems]
+  );
+
+  const isItemTaken = useCallback((key: string) => Boolean(key && takenItems[key]), [takenItems]);
 
   const showToast = useCallback((message: string, tone: 'neutral' | 'success' | 'error' = 'neutral') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -432,9 +517,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           data = await apiFetch<any>(`/api/bootstrap?_t=${Date.now()}`, { cache: 'no-store' });
         }
         if (data && isPlainObject(data) && isPlainObject(data.settings)) {
-          const failedSet = new Set<string>(Array.isArray(data.failedSlices) ? data.failedSlices : []);
-          const isDegraded = Boolean(data.degraded) || failedSet.size > 0;
-          const isConfigured = data.configured !== false;
+          const isFallback = Boolean(data.degraded) || data.configured === false;
+          if (isFallback && attempt < 2) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            continue;
+          }
+          if (isFallback && readBootstrapCache()) {
+            setLoadingBootstrap(false);
+            return;
+          }
           const rawMenus = isPlainObject(data.menus) ? data.menus : {};
           const nextMenus = {
             header: Array.isArray(rawMenus.header) && rawMenus.header.length > 0 ? rawMenus.header : SEED_MENUS.header,
@@ -458,23 +549,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             : [];
           const rawCollections = Array.isArray(data.collections) ? data.collections.filter(isPlainObject) : [];
           const rawZones = Array.isArray(data.shippingZones) ? data.shippingZones.filter(isPlainObject) : [];
+          const rawSales = Array.isArray(data.saleHighlights) ? data.saleHighlights.filter(isPlainObject) : [];
           const nextSections = rawSections.length > 0 ? (rawSections as HomepageSection[]) : SEED_HOMEPAGE_SECTIONS;
           const nextCollections = rawCollections.length > 0 ? (rawCollections as Collection[]) : SEED_COLLECTIONS;
           const nextZones = rawZones.length > 0 ? (rawZones as ShippingZone[]) : SEED_SHIPPING_ZONES;
           const nextSettings =
             Object.keys(data.settings).length > 0 ? ({ ...SEED_SETTINGS, ...data.settings } as SiteSettings) : SEED_SETTINGS;
-          if (!failedSet.has('settings')) setSettings(nextSettings);
-          if (!failedSet.has('menus')) setMenus(nextMenus);
-          if (!failedSet.has('homepageSections')) setHomepageSections(nextSections);
-          if (!failedSet.has('collections')) setCollections(nextCollections);
-          if (!failedSet.has('shippingZones')) setShippingZones(nextZones);
-          if (isConfigured && !isDegraded) {
+          setSettings(nextSettings);
+          setMenus(nextMenus);
+          setHomepageSections(nextSections);
+          setCollections(nextCollections);
+          setShippingZones(nextZones);
+          setSaleHighlights(rawSales as SaleHighlight[]);
+          if (!isFallback) {
             writeBootstrapCache({
               settings: nextSettings,
               menus: nextMenus,
               homepageSections: nextSections,
               collections: nextCollections,
               shippingZones: nextZones,
+              saleHighlights: rawSales as SaleHighlight[],
             });
           }
           if (typeof data.guestSessionId === 'string' && data.guestSessionId) {
@@ -525,26 +619,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshBootstrap]);
 
-  // Log one lightweight website visit per browser session for Marketing visibility
+  // Log one lightweight website visit per browser session after initial paint is idle
   useEffect(() => {
     const path = (routePath.split('?')[0] || '/').trim();
     if (path.startsWith('/admin')) return;
-    try {
-      const key = 'obkd_visit_logged_v1';
-      if (window.sessionStorage.getItem(key) === '1') return;
-      window.sessionStorage.setItem(key, '1');
-      fetch('/api/visit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path,
-          referrer: document.referrer || '',
-          device: window.innerWidth < 768 ? 'Mobile' : 'Desktop',
-        }),
-      }).catch(() => {});
-    } catch {
-      // ignore sessionStorage / network errors
+    const sendVisit = () => {
+      try {
+        const key = 'obkd_visit_logged_v1';
+        if (window.sessionStorage.getItem(key) === '1') return;
+        window.sessionStorage.setItem(key, '1');
+        fetch('/api/visit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path,
+            referrer: document.referrer || '',
+            device: window.innerWidth < 768 ? 'Mobile' : 'Desktop',
+          }),
+        }).catch(() => {});
+      } catch {
+        // ignore sessionStorage / network errors
+      }
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(sendVisit, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
     }
+    const timer = window.setTimeout(sendVisit, 1500);
+    return () => window.clearTimeout(timer);
   }, [routePath]);
 
   // Verify cart prices & stock against server when opening bag or navigating
@@ -674,34 +780,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const updateCartQuantity = useCallback(
     (variantId: number, quantity: number) => {
       setCart((prev) => {
+        const removed = quantity <= 0 ? prev.find((i) => i.variant_id === variantId) : undefined;
         const next =
           quantity <= 0
             ? prev.filter((i) => i.variant_id !== variantId)
             : prev.map((i) => (i.variant_id === variantId ? { ...i, quantity } : i));
         syncCartToServer({ items: next });
+        if (removed) {
+          window.setTimeout(() => releaseTakenByCartItem(removed), 0);
+        }
         return next;
       });
     },
-    [syncCartToServer]
+    [syncCartToServer, releaseTakenByCartItem]
   );
 
   const removeFromCart = useCallback(
     (variantId: number) => {
       setCart((prev) => {
+        const removed = prev.find((i) => i.variant_id === variantId);
         const next = prev.filter((i) => i.variant_id !== variantId);
         syncCartToServer({ items: next });
+        if (removed) {
+          window.setTimeout(() => releaseTakenByCartItem(removed), 0);
+        }
         return next;
       });
     },
-    [syncCartToServer]
+    [syncCartToServer, releaseTakenByCartItem]
   );
 
   const clearCart = useCallback(() => {
     setCart([]);
     setAppliedDiscountCodeState('');
     setCartNoteState('');
+    setTakenItems({});
+    persistTakenItems({});
     syncCartToServer({ items: [], discount_code: null, note: '' });
-  }, [syncCartToServer]);
+  }, [syncCartToServer, persistTakenItems]);
 
   const toggleWishlist = useCallback(
     async (productId: number) => {
@@ -752,6 +868,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         homepageSections,
         collections,
         shippingZones,
+        saleHighlights,
         customer,
         guestSessionId,
         setCustomer,
@@ -767,6 +884,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateCartQuantity,
         removeFromCart,
         clearCart,
+        takenItems,
+        markItemTaken,
+        releaseItemTaken,
+        isItemTaken,
         cartDrawerOpen,
         setCartDrawerOpen,
         searchOpen,

@@ -9,6 +9,7 @@ import {
   Download,
   Edit3,
   ImagePlus,
+  Link2,
   Plus,
   RotateCcw,
   RotateCw,
@@ -116,12 +117,8 @@ function productToFormState(p: Product): ProductFormState {
       : Array.from(new Set(p.variants.map((v) => String(v.option1 || '').trim()).filter(Boolean)));
 
   const frontImg = p.images[0]?.url || '';
-  const frontBase = frontImg.split('#')[0].split('?')[0].trim();
-  const sideCandidates = [p.side_image, p.back_image, ...p.images.slice(1).map((im) => im.url)]
-    .map((u) => String(u || '').trim())
-    .filter(Boolean);
-  const sideImg =
-    sideCandidates.find((u) => !frontBase || u.split('#')[0].split('?')[0].trim() !== frontBase) || '';
+  const rawSideImg = p.side_image || p.back_image || p.images[1]?.url || '';
+  const sideImg = rawSideImg && rawSideImg !== frontImg ? rawSideImg : '';
   const gallerySet = p.images.map((im) => im.url).filter((u) => u && u !== frontImg && u !== sideImg);
 
   return {
@@ -261,6 +258,8 @@ export function AdminProductsManager({
   const [previewFront, setPreviewFront] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [colorInput, setColorInput] = useState('');
+  const [showCustomSizeInput, setShowCustomSizeInput] = useState(false);
+  const [customSizeInput, setCustomSizeInput] = useState('');
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
 
   // Delete / Undo state
@@ -409,6 +408,59 @@ export function AdminProductsManager({
     }
   };
 
+  const [copiedProductId, setCopiedProductId] = useState<number | null>(null);
+  const [copiedImageSlot, setCopiedImageSlot] = useState<'side' | 'front' | null>(null);
+
+  const copyTextWithFallback = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to textarea fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyImageUrl = async (url: string, slot: 'side' | 'front') => {
+    const clean = url.trim();
+    if (!clean) return;
+    const copied = await copyTextWithFallback(clean);
+    if (copied) {
+      setCopiedImageSlot(slot);
+      window.setTimeout(() => setCopiedImageSlot((curr) => (curr === slot ? null : curr)), 2000);
+      showToast(`${slot === 'side' ? 'Side' : 'Front'} image link copied`, 'success');
+    } else {
+      showToast('Unable to copy image link', 'error');
+    }
+  };
+
+  const handleCopyLink = async (p: Product) => {
+    const shareUrl = `${window.location.origin}/product/${encodeURIComponent(p.slug)}`;
+    const copied = await copyTextWithFallback(shareUrl);
+    if (copied) {
+      setCopiedProductId(p.id);
+      window.setTimeout(() => setCopiedProductId((curr) => (curr === p.id ? null : curr)), 2000);
+      showToast(`Link copied for "${p.title}"`, 'success');
+    } else {
+      showToast('Unable to copy link', 'error');
+    }
+  };
+
   const handleDuplicate = async (p: Product) => {
     try {
       await apiFetch(`/api/admin/products/${p.id}/duplicate`, {
@@ -497,10 +549,6 @@ export function AdminProductsManager({
       showToast('FRONT image is required', 'error');
       return;
     }
-    if (!form.sideImage.trim()) {
-      showToast('SIDE image is required', 'error');
-      return;
-    }
 
     const basePrice = Math.round(Number(form.price));
     if (!Number.isFinite(basePrice) || basePrice <= 0) {
@@ -527,15 +575,24 @@ export function AdminProductsManager({
         .replace(/^-|-$/g, '') ||
       `piece-${Date.now()}`;
 
+    const frontUrl = form.frontImage.trim();
+    const rawSide = form.sideImage.trim();
+    const effectiveSide = rawSide || frontUrl;
+    const hasDistinctSide = Boolean(rawSide && rawSide !== frontUrl);
+
     const allImages = [
-      { url: form.frontImage.trim(), alt_text: `${form.title.trim()} Front`, focal_x: 50, focal_y: 15 },
-      { url: form.sideImage.trim(), alt_text: `${form.title.trim()} Side`, focal_x: 50, focal_y: 15 },
-      ...form.extraImages.filter(Boolean).map((u, idx) => ({
-        url: u,
-        alt_text: `${form.title.trim()} Photo ${idx + 3}`,
-        focal_x: 50,
-        focal_y: 15,
-      })),
+      { url: frontUrl, alt_text: `${form.title.trim()} Front`, focal_x: 50, focal_y: 15 },
+      ...(hasDistinctSide
+        ? [{ url: rawSide, alt_text: `${form.title.trim()} Side`, focal_x: 50, focal_y: 15 }]
+        : []),
+      ...form.extraImages
+        .filter((u) => u && u !== frontUrl && u !== rawSide)
+        .map((u, idx) => ({
+          url: u,
+          alt_text: `${form.title.trim()} Photo ${idx + (hasDistinctSide ? 3 : 2)}`,
+          focal_x: 50,
+          focal_y: 15,
+        })),
     ];
 
     const baseSku =
@@ -566,8 +623,8 @@ export function AdminProductsManager({
       status: form.status,
       fabric: form.fabric.trim(),
       colors: form.colors,
-      side_image: form.sideImage.trim(),
-      back_image: form.sideImage.trim(),
+      side_image: effectiveSide,
+      back_image: effectiveSide,
       show_in_showcase: form.showInShowcase,
       fit_note: form.fitNote.trim(),
       care_instructions: form.careInstructions.trim(),
@@ -597,7 +654,6 @@ export function AdminProductsManager({
       }
       setInitialFormSnapshot(JSON.stringify(form));
       setModalOpen(false);
-      window.dispatchEvent(new Event('obkd:showcase-updated'));
       showToast('Saved successfully', 'success');
       await onRefresh();
     } catch (err: any) {
@@ -871,6 +927,20 @@ export function AdminProductsManager({
                             </div>
                           ) : (
                             <div className="inline-flex items-center gap-1.5">
+                              <AdminButton
+                                size="sm"
+                                variant="outline"
+                                title={`Copy link to ${p.title}`}
+                                aria-label={`Copy link to ${p.title}`}
+                                onClick={() => handleCopyLink(p)}
+                              >
+                                {copiedProductId === p.id ? (
+                                  <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                                ) : (
+                                  <Link2 className="h-3.5 w-3.5" />
+                                )}
+                                <span>{copiedProductId === p.id ? 'Copied' : 'Copy link'}</span>
+                              </AdminButton>
                               <AdminButton size="sm" variant="outline" onClick={() => openEditModal(p)}>
                                 <Edit3 className="h-3.5 w-3.5" />
                                 <span>Edit</span>
@@ -957,14 +1027,22 @@ export function AdminProductsManager({
                           onChange={(next) => handleToggleShowcaseInline(p, next)}
                         />
                       </div>
-                      <div className="grid grid-cols-3 gap-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <AdminButton size="sm" variant="outline" onClick={() => handleCopyLink(p)}>
+                          {copiedProductId === p.id ? (
+                            <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                          ) : (
+                            <Link2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>{copiedProductId === p.id ? 'Copied' : 'Copy link'}</span>
+                        </AdminButton>
                         <AdminButton size="sm" variant="outline" onClick={() => openEditModal(p)}>
                           <Edit3 className="h-3.5 w-3.5" />
                           <span>Edit</span>
                         </AdminButton>
                         <AdminButton size="sm" variant="outline" onClick={() => handleDuplicate(p)}>
                           <Copy className="h-3.5 w-3.5" />
-                          <span>Copy</span>
+                          <span>Duplicate</span>
                         </AdminButton>
                         <AdminButton
                           size="sm"
@@ -1048,10 +1126,10 @@ export function AdminProductsManager({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#1F2937]">
-                    Garment Photos (Side &amp; Front Required)
+                    Garment Photos (Front Required, Side Optional)
                   </h4>
                   <p className="text-[11px] text-[#6B7280] mt-0.5">
-                    Side image shows normally on the hanging rail. Front image shows when tapped or selected with the arrow.
+                    Side image shows normally on the hanging rail. If left empty, the Front image is used automatically.
                   </p>
                 </div>
               </div>
@@ -1061,7 +1139,7 @@ export function AdminProductsManager({
                 <div className="rounded-xl border border-[#E8E8E8] bg-white p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#1F2937]">
-                      SIDE Image <span className="text-[#DC2626]">*</span>
+                      SIDE Image <span className="text-[#6B7280] font-normal">(Optional)</span>
                     </span>
                     {form.sideImage && (
                       <button
@@ -1076,7 +1154,7 @@ export function AdminProductsManager({
                       </button>
                     )}
                   </div>
-                  <p className="text-[10px] text-[#6B7280] -mt-1">Shown normally on the rail</p>
+                  <p className="text-[10px] text-[#6B7280] -mt-1">Optional — uses Front image if left empty</p>
                   <div
                     onClick={() => sideFileRef.current?.click()}
                     className="aspect-[3/4] w-full rounded-lg border border-dashed border-[#D1D5DB] bg-[#F7F7F8] flex flex-col items-center justify-center overflow-hidden cursor-pointer hover:border-[#1F2937] transition-colors relative"
@@ -1089,8 +1167,33 @@ export function AdminProductsManager({
                         <p className="text-xs font-medium text-[#1F2937]">
                           {uploadingSlot === 'side' ? 'Compressing WebP...' : 'Upload Side Photo'}
                         </p>
-                        <p className="text-[11px] text-[#6B7280]">PNG / WebP / JPG</p>
+                        <p className="text-[11px] text-[#6B7280]">Optional · PNG / WebP / JPG</p>
                       </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="url"
+                      value={form.sideImage}
+                      onChange={(e) => setForm({ ...form, sideImage: e.target.value })}
+                      placeholder="Side image link (https://...)"
+                      aria-label="Side image link"
+                      className="flex-1 min-w-0 rounded-md border border-[#E8E8E8] bg-[#F9FAFB] px-2 py-1.5 text-[11px] text-[#374151] font-mono placeholder:font-sans placeholder:text-[#9CA3AF] focus:border-[#1F2937] focus:bg-white focus:outline-none"
+                    />
+                    {form.sideImage && (
+                      <button
+                        type="button"
+                        title="Copy side image link"
+                        aria-label="Copy side image link"
+                        onClick={() => handleCopyImageUrl(form.sideImage, 'side')}
+                        className="shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E8E8E8] bg-white text-[#4B5563] hover:border-[#1F2937] hover:text-[#1F2937] cursor-pointer"
+                      >
+                        {copiedImageSlot === 'side' ? (
+                          <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                        ) : (
+                          <Link2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     )}
                   </div>
                   {sideOpaqueWarning && (
@@ -1135,6 +1238,31 @@ export function AdminProductsManager({
                         </p>
                         <p className="text-[11px] text-[#6B7280]">PNG / WebP / JPG</p>
                       </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="url"
+                      value={form.frontImage}
+                      onChange={(e) => setForm({ ...form, frontImage: e.target.value })}
+                      placeholder="Front image link (https://...)"
+                      aria-label="Front image link"
+                      className="flex-1 min-w-0 rounded-md border border-[#E8E8E8] bg-[#F9FAFB] px-2 py-1.5 text-[11px] text-[#374151] font-mono placeholder:font-sans placeholder:text-[#9CA3AF] focus:border-[#1F2937] focus:bg-white focus:outline-none"
+                    />
+                    {form.frontImage && (
+                      <button
+                        type="button"
+                        title="Copy front image link"
+                        aria-label="Copy front image link"
+                        onClick={() => handleCopyImageUrl(form.frontImage, 'front')}
+                        className="shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E8E8E8] bg-white text-[#4B5563] hover:border-[#1F2937] hover:text-[#1F2937] cursor-pointer"
+                      >
+                        {copiedImageSlot === 'front' ? (
+                          <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                        ) : (
+                          <Link2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     )}
                   </div>
                   {frontOpaqueWarning && (
@@ -1238,10 +1366,10 @@ export function AdminProductsManager({
               />
             </div>
 
-            {/* Sizes Checkboxes */}
+            {/* Sizes Checkboxes + Custom Size Adder */}
             <div className="space-y-2">
               <span className="block text-xs font-medium text-[#374151]">Available Sizes</span>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {STANDARD_SIZES.map((sz) => {
                   const active = form.sizes.includes(sz);
                   return (
@@ -1265,7 +1393,116 @@ export function AdminProductsManager({
                     </button>
                   );
                 })}
+                {form.sizes
+                  .filter((sz) => !STANDARD_SIZES.includes(sz))
+                  .map((sz) => (
+                    <span
+                      key={sz}
+                      className="min-h-[40px] pl-3 pr-1.5 rounded-lg border border-[#1F2937] bg-[#1F2937] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>{sz}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove size ${sz}`}
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            sizes: prev.sizes.filter((s) => s !== sz),
+                          }))
+                        }
+                        className="flex h-5 w-5 items-center justify-center rounded hover:bg-white/20 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCustomSizeInput((prev) => !prev);
+                    setCustomSizeInput('');
+                  }}
+                  className="min-h-[40px] px-3.5 rounded-lg border border-dashed border-[#9CA3AF] bg-[#F9FAFB] text-xs font-semibold text-[#374151] hover:border-[#1F2937] hover:bg-white hover:text-[#1F2937] transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Size</span>
+                </button>
               </div>
+              {showCustomSizeInput && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={customSizeInput}
+                    onChange={(e) => setCustomSizeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const tokens = customSizeInput
+                          .split(',')
+                          .map((t) => t.trim())
+                          .filter(Boolean);
+                        if (tokens.length > 0) {
+                          setForm((prev) => {
+                            const merged = [...prev.sizes];
+                            for (const tk of tokens) {
+                              if (!merged.some((existing) => existing.toLowerCase() === tk.toLowerCase())) {
+                                merged.push(tk);
+                              }
+                            }
+                            return { ...prev, sizes: merged };
+                          });
+                          setCustomSizeInput('');
+                          setShowCustomSizeInput(false);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setShowCustomSizeInput(false);
+                        setCustomSizeInput('');
+                      }
+                    }}
+                    placeholder="e.g. XS, 36, 40, Free Size (use comma for multiple)"
+                    className="flex-1 min-w-[200px] min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937] placeholder:text-[#9CA3AF] focus:border-[#1F2937] focus:outline-none"
+                  />
+                  <AdminButton
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      const tokens = customSizeInput
+                        .split(',')
+                        .map((t) => t.trim())
+                        .filter(Boolean);
+                      if (tokens.length === 0) {
+                        showToast('Enter a size first', 'error');
+                        return;
+                      }
+                      setForm((prev) => {
+                        const merged = [...prev.sizes];
+                        for (const tk of tokens) {
+                          if (!merged.some((existing) => existing.toLowerCase() === tk.toLowerCase())) {
+                            merged.push(tk);
+                          }
+                        }
+                        return { ...prev, sizes: merged };
+                      });
+                      setCustomSizeInput('');
+                      setShowCustomSizeInput(false);
+                    }}
+                  >
+                    Add
+                  </AdminButton>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomSizeInput(false);
+                      setCustomSizeInput('');
+                    }}
+                    className="min-h-[36px] px-2.5 text-xs font-medium text-[#6B7280] hover:text-[#1F2937] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Colors (Optional) */}
@@ -1479,14 +1716,7 @@ export function AdminProductsManager({
                     }}
                   >
                     {/* SIDE FACE (default visible on rail) */}
-                    <div
-                      className="showcase-face showcase-face-front absolute inset-0 flex items-center justify-center"
-                      style={{
-                        visibility: previewFront ? 'hidden' : 'visible',
-                        opacity: previewFront ? 0 : 1,
-                        zIndex: previewFront ? 1 : 2,
-                      }}
-                    >
+                    <div className="showcase-face showcase-face-front absolute inset-0 flex items-center justify-center">
                       {form.sideImage || form.frontImage ? (
                         <img
                           src={form.sideImage || form.frontImage}
@@ -1502,14 +1732,7 @@ export function AdminProductsManager({
                     </div>
 
                     {/* FRONT FACE (revealed on tap / arrow) */}
-                    <div
-                      className="showcase-face showcase-face-back absolute inset-0 flex items-center justify-center"
-                      style={{
-                        visibility: previewFront ? 'visible' : 'hidden',
-                        opacity: previewFront ? 1 : 0,
-                        zIndex: previewFront ? 2 : 1,
-                      }}
-                    >
+                    <div className="showcase-face showcase-face-back absolute inset-0 flex items-center justify-center">
                       {form.frontImage || form.sideImage ? (
                         <img
                           src={form.frontImage || form.sideImage}

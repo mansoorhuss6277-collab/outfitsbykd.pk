@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   BarChart3,
   Check,
@@ -10,6 +11,7 @@ import {
   Image as ImageIcon,
   Layers,
   LayoutGrid,
+  Loader2,
   LogOut,
   Mail,
   Menu,
@@ -19,6 +21,7 @@ import {
   Palette,
   Percent,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -151,15 +154,15 @@ const ADMIN_TAB_SET = new Set<AdminTab>([
   'ai-editor',
 ]);
 
-function getAdminTabFromPath(path: string): AdminTab {
-  const clean = (path.split('?')[0] || '').replace(/\/+$/, '');
-  const match = clean.match(/^\/admin\/([^/]+)$/i);
-  const candidate = (match?.[1] || '').toLowerCase() as AdminTab;
-  return ADMIN_TAB_SET.has(candidate) ? candidate : 'dashboard';
+function parseAdminTabFromPath(rawPath: string): AdminTab {
+  const pathname = (String(rawPath || '').split('?')[0] || '').replace(/\/+$/, '');
+  if (!pathname.startsWith('/admin/')) return 'dashboard';
+  const seg = pathname.slice('/admin/'.length).split('/')[0].toLowerCase() as AdminTab;
+  return ADMIN_TAB_SET.has(seg) ? seg : 'dashboard';
 }
 
-function getAdminTabPath(tabId: AdminTab): string {
-  return `/admin/${tabId}`;
+function getAdminTabPath(tab: AdminTab): string {
+  return `/admin/${tab}`;
 }
 
 interface AdminToastItem {
@@ -201,26 +204,19 @@ export function AdminPage() {
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  // Navigation & Topbar — synced with URL so hard refresh keeps the current page
+  // Navigation & Topbar (synced with /admin/<tab> URL so hard refresh keeps the same page)
   const [tab, setTab] = useState<AdminTab>(() =>
-    getAdminTabFromPath(routePath || (typeof window !== 'undefined' ? window.location.pathname : '/admin'))
+    typeof window !== 'undefined' ? parseAdminTabFromPath(window.location.pathname) : 'dashboard'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [topbarSearch, setTopbarSearch] = useState('');
-  const [dateRange, setDateRange] = useState<'today' | '7d' | '30d' | 'all'>('30d');
-  const [failedAdminLogoUrl, setFailedAdminLogoUrl] = useState('');
+  const [dateRange, setDateRange] = useState<'today' | '7d' | '30d' | 'all'>('today');
   const mainScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const clean = (routePath.split('?')[0] || '').replace(/\/+$/, '');
-    if (clean === '/admin') {
-      navigate('/admin/dashboard', { replace: true, preserveScroll: true });
-      setTab('dashboard');
-      return;
-    }
-    const urlTab = getAdminTabFromPath(clean);
-    setTab((prev) => (prev === urlTab ? prev : urlTab));
-  }, [routePath, navigate]);
+    const nextFromUrl = parseAdminTabFromPath(routePath);
+    setTab((curr) => (curr === nextFromUrl ? curr : nextFromUrl));
+  }, [routePath]);
 
   useEffect(() => {
     if (mainScrollRef.current) {
@@ -305,6 +301,8 @@ export function AdminPage() {
   const [stockHistory, setStockHistory] = useState<any[]>([]);
   const [collectionsList, setCollectionsList] = useState<any[]>([]);
   const [editingCollection, setEditingCollection] = useState<any | null>(null);
+  const [deletingCollection, setDeletingCollection] = useState<any | null>(null);
+  const [deletingCollectionBusy, setDeletingCollectionBusy] = useState(false);
   const [uploadingCollectionPhoto, setUploadingCollectionPhoto] = useState(false);
 
   const [customersList, setCustomersList] = useState<any[]>([]);
@@ -313,6 +311,8 @@ export function AdminPage() {
   const [discounts, setDiscounts] = useState<any[]>([]);
   const [deletingDiscount, setDeletingDiscount] = useState<any | null>(null);
   const [deletingDiscountBusy, setDeletingDiscountBusy] = useState(false);
+  const [deletingGiftCard, setDeletingGiftCard] = useState<any | null>(null);
+  const [deletingGiftCardBusy, setDeletingGiftCardBusy] = useState(false);
   const [giftCards, setGiftCards] = useState<any[]>([]);
   const [newDiscount, setNewDiscount] = useState({ code: '', type: 'percentage', value: 15, min_order: 3000, usage_limit: 1 });
   const [newGiftBalance, setNewGiftBalance] = useState(5000);
@@ -346,6 +346,19 @@ export function AdminPage() {
     password: '',
     role: 'manager' as 'owner' | 'manager' | 'staff',
   });
+  const [directPasswordMode, setDirectPasswordMode] = useState(false);
+  const [invitingStaff, setInvitingStaff] = useState(false);
+  const [resendingStaffId, setResendingStaffId] = useState<number | null>(null);
+  const [confirmRevokeStaffId, setConfirmRevokeStaffId] = useState<number | null>(null);
+  const [revokingStaffId, setRevokingStaffId] = useState<number | null>(null);
+  const [copiedInviteUrl, setCopiedInviteUrl] = useState(false);
+  const [lastInviteFeedback, setLastInviteFeedback] = useState<{
+    email: string;
+    status: 'sent' | 'failed' | 'accepted';
+    error?: string;
+    provider?: string;
+    inviteUrl?: string;
+  } | null>(null);
   const [confirmClearDemoOpen, setConfirmClearDemoOpen] = useState(false);
   const [clearingDemoOrders, setClearingDemoOrders] = useState(false);
 
@@ -739,23 +752,14 @@ export function AdminPage() {
   const currentTitle = allNav.find((n) => n.id === tab)?.label || 'Admin';
   const isAiEditorTab = tab === 'ai-editor';
 
-  const selectTab = useCallback(
-    (next: AdminTab) => {
-      setTab(next);
-      setMobileMenuOpen(false);
-      navigate(getAdminTabPath(next), { preserveScroll: true });
-    },
-    [navigate]
-  );
-
-  const handleNavLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, next: AdminTab) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    e.preventDefault();
-    selectTab(next);
+  const selectTab = (next: AdminTab) => {
+    setTab(next);
+    setMobileMenuOpen(false);
+    const targetPath = getAdminTabPath(next);
+    if (window.location.pathname !== targetPath) {
+      navigate(targetPath);
+    }
   };
-
-  const adminLogoUrl = String(settings?.logo_url || '').trim();
-  const showAdminLogo = Boolean(adminLogoUrl && adminLogoUrl !== failedAdminLogoUrl);
 
   return (
     <div className="admin-theme h-[100dvh] overflow-hidden print:h-auto print:overflow-visible flex bg-[#F7F7F8] text-[#1F2937]">
@@ -764,11 +768,10 @@ export function AdminPage() {
         <div className="flex flex-col flex-1 min-h-0 overflow-y-auto overscroll-contain py-5">
           {/* Store Header */}
           <div className="px-5 pb-4 border-b border-[#E8E8E8] flex items-center gap-3">
-            {showAdminLogo ? (
+            {settings?.logo_url ? (
               <img
-                src={adminLogoUrl}
-                alt={settings?.store_name || 'Outfits By KD'}
-                onError={() => setFailedAdminLogoUrl(adminLogoUrl)}
+                src={settings.logo_url}
+                alt={settings.store_name || 'Outfits By KD'}
                 className="h-9 w-9 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5 shrink-0"
               />
             ) : (
@@ -794,12 +797,16 @@ export function AdminPage() {
             {primaryNav.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
+              const href = getAdminTabPath(item.id);
               return (
                 <a
                   key={item.id}
-                  href={getAdminTabPath(item.id)}
-                  onClick={(e) => handleNavLinkClick(e, item.id)}
-                  aria-current={active ? 'page' : undefined}
+                  href={href}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    selectTab(item.id);
+                  }}
                   className={`relative flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-[#F3F4F6] text-[#1F2937]'
@@ -832,12 +839,16 @@ export function AdminPage() {
             {secondaryNav.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
+              const href = getAdminTabPath(item.id);
               return (
                 <a
                   key={item.id}
-                  href={getAdminTabPath(item.id)}
-                  onClick={(e) => handleNavLinkClick(e, item.id)}
-                  aria-current={active ? 'page' : undefined}
+                  href={href}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    selectTab(item.id);
+                  }}
                   className={`relative flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-[#F3F4F6] text-[#1F2937]'
@@ -893,18 +904,9 @@ export function AdminPage() {
             <div className="p-4 space-y-4">
               <div className="flex items-center justify-between border-b border-[#E8E8E8] pb-3">
                 <div className="flex items-center gap-2.5">
-                  {showAdminLogo ? (
-                    <img
-                      src={adminLogoUrl}
-                      alt={settings?.store_name || 'Outfits By KD'}
-                      onError={() => setFailedAdminLogoUrl(adminLogoUrl)}
-                      className="h-8 w-8 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5 shrink-0"
-                    />
-                  ) : (
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1F2937] text-white text-xs font-semibold">
-                      KD
-                    </div>
-                  )}
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1F2937] text-white text-xs font-semibold">
+                    KD
+                  </div>
                   <div>
                     <p className="text-sm font-semibold text-[#1F2937]">{settings?.store_name || 'Outfits By KD'}</p>
                     <p className="text-[11px] text-[#6B7280] capitalize">{staff.role}</p>
@@ -924,12 +926,16 @@ export function AdminPage() {
                 {primaryNav.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
+                  const href = getAdminTabPath(item.id);
                   return (
                     <a
                       key={item.id}
-                      href={getAdminTabPath(item.id)}
-                      onClick={(e) => handleNavLinkClick(e, item.id)}
-                      aria-current={active ? 'page' : undefined}
+                      href={href}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        selectTab(item.id);
+                      }}
                       className={`flex w-full min-h-[44px] items-center justify-between rounded-lg px-3 text-sm font-medium cursor-pointer ${
                         active ? 'bg-[#1F2937] text-white' : 'text-[#4B5563] hover:bg-[#F7F7F8]'
                       }`}
@@ -951,12 +957,16 @@ export function AdminPage() {
                 {secondaryNav.map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
+                  const href = getAdminTabPath(item.id);
                   return (
                     <a
                       key={item.id}
-                      href={getAdminTabPath(item.id)}
-                      onClick={(e) => handleNavLinkClick(e, item.id)}
-                      aria-current={active ? 'page' : undefined}
+                      href={href}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        selectTab(item.id);
+                      }}
                       className={`flex w-full min-h-[42px] items-center justify-between rounded-lg px-3 text-sm font-medium cursor-pointer ${
                         active ? 'bg-[#F3F4F6] text-[#1F2937]' : 'text-[#4B5563] hover:bg-[#F7F7F8]'
                       }`}
@@ -1512,22 +1522,22 @@ export function AdminPage() {
                             authScope: 'admin',
                             body: JSON.stringify({ logo_url: url }),
                           });
-                          setFailedAdminLogoUrl('');
                           setSettingsData((prev: any) =>
                             prev
                               ? {
                                   ...prev,
-                                  settings: {
-                                    ...prev.settings,
-                                    ...(res?.settings || {}),
-                                    logo_url: res?.settings?.logo_url ?? url,
-                                  },
+                                  settings: res?.settings ? res.settings : { ...prev.settings, logo_url: url },
                                 }
                               : prev
                           );
+                          try {
+                            window.localStorage.removeItem('obkd_bootstrap_cache_v1');
+                          } catch {
+                            // ignore storage errors
+                          }
                           await refreshBootstrap();
                           window.dispatchEvent(new Event('obkd:catalog-updated'));
-                          showToast('Logo uploaded and published live', 'success');
+                          showToast('Logo uploaded and published to your store', 'success');
                         } catch (err: any) {
                           showToast(err?.message || 'Logo upload failed', 'error');
                         } finally {
@@ -1564,15 +1574,20 @@ export function AdminPage() {
                                 prev
                                   ? {
                                       ...prev,
-                                      settings: { ...prev.settings, ...(res?.settings || {}), logo_url: '' },
+                                      settings: res?.settings ? res.settings : { ...prev.settings, logo_url: '' },
                                     }
                                   : prev
                               );
+                              try {
+                                window.localStorage.removeItem('obkd_bootstrap_cache_v1');
+                              } catch {
+                                // ignore storage errors
+                              }
                               await refreshBootstrap();
                               window.dispatchEvent(new Event('obkd:catalog-updated'));
                               showToast('Logo removed from store', 'success');
                             } catch (err: any) {
-                              showToast(err?.message || 'Unable to remove logo', 'error');
+                              showToast(err?.message || 'Failed to remove logo', 'error');
                             } finally {
                               setUploadingLogo(false);
                             }
@@ -1629,17 +1644,18 @@ export function AdminPage() {
                             prev
                               ? {
                                   ...prev,
-                                  settings: {
-                                    ...prev.settings,
-                                    ...(res?.settings || {}),
-                                    footer_logo_url: res?.settings?.footer_logo_url ?? url,
-                                  },
+                                  settings: res?.settings ? res.settings : { ...prev.settings, footer_logo_url: url },
                                 }
                               : prev
                           );
+                          try {
+                            window.localStorage.removeItem('obkd_bootstrap_cache_v1');
+                          } catch {
+                            // ignore storage errors
+                          }
                           await refreshBootstrap();
                           window.dispatchEvent(new Event('obkd:catalog-updated'));
-                          showToast('Footer logo uploaded and published live', 'success');
+                          showToast('Footer logo uploaded and published to your store', 'success');
                         } catch (err: any) {
                           showToast(err?.message || 'Footer logo upload failed', 'error');
                         } finally {
@@ -1682,15 +1698,20 @@ export function AdminPage() {
                                 prev
                                   ? {
                                       ...prev,
-                                      settings: { ...prev.settings, ...(res?.settings || {}), footer_logo_url: '' },
+                                      settings: res?.settings ? res.settings : { ...prev.settings, footer_logo_url: '' },
                                     }
                                   : prev
                               );
+                              try {
+                                window.localStorage.removeItem('obkd_bootstrap_cache_v1');
+                              } catch {
+                                // ignore storage errors
+                              }
                               await refreshBootstrap();
                               window.dispatchEvent(new Event('obkd:catalog-updated'));
-                              showToast('Footer logo removed', 'success');
+                              showToast('Footer logo removed from store', 'success');
                             } catch (err: any) {
-                              showToast(err?.message || 'Unable to remove footer logo', 'error');
+                              showToast(err?.message || 'Failed to remove footer logo', 'error');
                             } finally {
                               setUploadingFooterLogo(false);
                             }
@@ -2096,11 +2117,13 @@ export function AdminPage() {
                 </AdminCard>
               </form>
 
-              {/* Rotate Cards Showcase Controls (Change Name + Design Effects Toggle) */}
+              {/* The Collection / Rotate Cards Showcase Controls (Display + Change Name + Design Effects) */}
               <AdminCard className="p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E8E8E8] pb-4">
                   <div>
-                    <h3 className="text-sm font-semibold text-[#1F2937]">Rotate Cards Showcase</h3>
+                    <h3 className="text-sm font-semibold text-[#1F2937]">
+                      {showcaseConfig?.rotateHeading || 'The Collection.'} Showcase
+                    </h3>
                     <p className="text-xs text-[#6B7280]">
                       Current name:{' '}
                       <span className="font-medium text-[#1F2937]">
@@ -2125,11 +2148,63 @@ export function AdminPage() {
                     Change Showcase Name
                   </AdminButton>
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E8E8E8] bg-[#F7F7F8] px-3.5 py-2.5">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F2937]">
+                      {showcaseConfig?.rotateHeading || 'The Collection.'} Display Status
+                    </p>
+                    <p className="text-[11px] text-[#6B7280]">
+                      {showcaseConfig?.showRotateShowcase !== false
+                        ? 'Currently visible on your storefront.'
+                        : 'Currently hidden — customers will not see this showcase.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AdminSwitch
+                      checked={showcaseConfig?.showRotateShowcase !== false}
+                      onChange={async (next) => {
+                        setSavingRotateConfig(true);
+                        try {
+                          const res = await apiFetch<{ ok: boolean; config?: ShowcaseConfig }>(
+                            '/api/admin/showcase/config',
+                            {
+                              method: 'PUT',
+                              authScope: 'admin',
+                              body: JSON.stringify({ showRotateShowcase: next }),
+                            }
+                          );
+                          if (res?.config) {
+                            setShowcaseConfig(res.config);
+                          } else {
+                            setShowcaseConfig((prev) =>
+                              prev ? { ...prev, showRotateShowcase: next } : prev
+                            );
+                          }
+                          window.dispatchEvent(new Event('obkd:showcase-updated'));
+                          showToast(
+                            `${showcaseConfig?.rotateHeading || 'The Collection.'} is now ${next ? 'displayed' : 'hidden'} on storefront`,
+                            'success'
+                          );
+                        } catch (err: any) {
+                          showToast(err?.message || 'Failed to update showcase visibility', 'error');
+                        } finally {
+                          setSavingRotateConfig(false);
+                        }
+                      }}
+                      disabled={savingRotateConfig}
+                      label="Display The Collection showcase on storefront"
+                    />
+                    <span className="text-xs font-medium text-[#1F2937] w-14">
+                      {showcaseConfig?.showRotateShowcase !== false ? 'Display' : 'Hidden'}
+                    </span>
+                  </div>
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold text-[#1F2937]">Showcase Design Effects</p>
                     <p className="text-[11px] text-[#6B7280]">
-                      Controls scroll fan-out animation, 3D card perspective, and soft shadows in the Rotate Cards showcase.
+                      Controls scroll fan-out animation, 3D card perspective, and soft shadows in{' '}
+                      {showcaseConfig?.rotateHeading || 'The Collection.'}
                     </p>
                   </div>
                   <AdminSwitch
@@ -2172,7 +2247,7 @@ export function AdminPage() {
                 open={rotateNameModalOpen}
                 onClose={() => setRotateNameModalOpen(false)}
                 title="Change Showcase Name"
-                subtitle="Update the heading and labels displayed above the Rotate Cards showcase."
+                subtitle={`Update the heading and labels displayed above ${showcaseConfig?.rotateHeading || 'The Collection.'}.`}
                 maxWidth="max-w-md"
               >
                 <form
@@ -2399,69 +2474,410 @@ export function AdminPage() {
               {/* Staff Accounts & Audit Log */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <AdminCard className="p-5 space-y-4">
-                  <h3 className="text-sm font-semibold text-[#1F2937]">Staff Accounts & Roles</h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#1F2937]">Staff Accounts &amp; Roles</h3>
+                      <p className="text-[11px] text-[#6B7280] mt-0.5">
+                        Invite team members by email with a secure 72-hour setup link.
+                      </p>
+                    </div>
+                  </div>
+
+                  {staff.role === 'owner' && settingsData.emailConfig && (
+                    <div
+                      className={`rounded-lg border px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${
+                        !settingsData.emailConfig.inviteTableReady || !settingsData.emailConfig.configured
+                          ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                          : 'border-[#BBF7D0] bg-[#ECFDF5] text-[#166534]'
+                      }`}
+                    >
+                      {!settingsData.emailConfig.inviteTableReady || !settingsData.emailConfig.configured ? (
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <Mail className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="font-semibold">
+                          {!settingsData.emailConfig.inviteTableReady
+                            ? 'Database Migration Required'
+                            : settingsData.emailConfig.provider === 'resend'
+                              ? 'Email Delivery Ready (Resend)'
+                              : settingsData.emailConfig.provider === 'supabase'
+                                ? 'Email Delivery via Supabase Auth'
+                                : 'Email Provider Not Configured'}
+                        </p>
+                        <p className="break-words">
+                          {!settingsData.emailConfig.inviteTableReady
+                            ? 'Run supabase_invitations_migration.sql in your Supabase SQL Editor to enable invitation tracking and status history.'
+                            : settingsData.emailConfig.message}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {staff.role === 'owner' && (
                     <form
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        await apiFetch('/api/admin/staff', {
-                          method: 'POST',
-                          authScope: 'admin',
-                          body: JSON.stringify(newStaff),
-                        });
-                        setNewStaff({ name: '', email: '', password: '', role: 'manager' });
-                        showToast('Staff member added', 'success');
-                        await loadTab();
+                        setInvitingStaff(true);
+                        setLastInviteFeedback(null);
+                        setCopiedInviteUrl(false);
+                        try {
+                          const payload: Record<string, string> = {
+                            name: newStaff.name.trim(),
+                            email: newStaff.email.trim(),
+                            role: newStaff.role,
+                          };
+                          if (directPasswordMode) {
+                            payload.password = newStaff.password;
+                          }
+                          const res = await apiFetch<any>('/api/admin/staff', {
+                            method: 'POST',
+                            authScope: 'admin',
+                            body: JSON.stringify(payload),
+                          });
+
+                          if (directPasswordMode) {
+                            setLastInviteFeedback({
+                              email: payload.email,
+                              status: 'accepted',
+                            });
+                            showToast('Team member added with direct password', 'success');
+                          } else if (res?.emailSent) {
+                            setLastInviteFeedback({
+                              email: payload.email,
+                              status: 'sent',
+                              provider: res.provider,
+                            });
+                            showToast(`Invitation email sent to ${payload.email}`, 'success');
+                          } else {
+                            setLastInviteFeedback({
+                              email: payload.email,
+                              status: 'failed',
+                              provider: res?.provider,
+                              error: res?.error || 'Invitation email could not be delivered.',
+                              inviteUrl: res?.inviteUrl,
+                            });
+                            showToast('Member created, but email failed to send', 'error');
+                          }
+                          setNewStaff({ name: '', email: '', password: '', role: 'manager' });
+                          await loadTab();
+                        } catch (err: any) {
+                          const errMsg = err?.message || 'Could not add team member.';
+                          setLastInviteFeedback({
+                            email: newStaff.email.trim(),
+                            status: 'failed',
+                            error: errMsg,
+                          });
+                          showToast(errMsg, 'error');
+                        } finally {
+                          setInvitingStaff(false);
+                        }
                       }}
-                      className="grid grid-cols-2 gap-2.5"
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
                     >
                       <input
-                        placeholder="Name"
+                        placeholder="Full name"
                         required
                         value={newStaff.name}
                         onChange={(e) => setNewStaff({ ...newStaff, name: e.target.value })}
-                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937]"
+                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937] focus:border-[#1F2937] focus:outline-none"
                       />
                       <input
-                        placeholder="Email"
+                        placeholder="Email address"
                         type="email"
                         required
                         value={newStaff.email}
                         onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
-                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937]"
-                      />
-                      <input
-                        placeholder="Password (8+)"
-                        type="password"
-                        required
-                        minLength={8}
-                        value={newStaff.password}
-                        onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
-                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937]"
+                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937] focus:border-[#1F2937] focus:outline-none"
                       />
                       <select
                         value={newStaff.role}
                         onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value as any })}
-                        className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937]"
+                        className={`min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937] focus:border-[#1F2937] focus:outline-none ${
+                          directPasswordMode ? '' : 'sm:col-span-2'
+                        }`}
                       >
                         <option value="manager">Manager</option>
                         <option value="staff">Staff</option>
                         <option value="owner">Owner</option>
                       </select>
-                      <AdminButton type="submit" size="sm" className="col-span-2">
-                        Add Staff Member
+                      {directPasswordMode && (
+                        <input
+                          placeholder="Password (8+ characters)"
+                          type="password"
+                          required
+                          minLength={8}
+                          value={newStaff.password}
+                          onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
+                          className="min-h-[38px] rounded-lg border border-[#E8E8E8] bg-white px-3 text-xs text-[#1F2937] focus:border-[#1F2937] focus:outline-none"
+                        />
+                      )}
+                      <label className="sm:col-span-2 flex items-center gap-2 text-[11px] text-[#4B5563] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={directPasswordMode}
+                          onChange={(e) => {
+                            setDirectPasswordMode(e.target.checked);
+                            if (!e.target.checked) setNewStaff((prev) => ({ ...prev, password: '' }));
+                          }}
+                          className="rounded border-[#D1D5DB] text-[#1F2937] focus:ring-[#1F2937]"
+                        />
+                        Set password directly instead of sending an invitation email
+                      </label>
+                      <AdminButton type="submit" size="sm" className="sm:col-span-2" disabled={invitingStaff}>
+                        {invitingStaff ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {directPasswordMode ? 'Adding Member…' : 'Sending Invitation…'}
+                          </>
+                        ) : directPasswordMode ? (
+                          'Add Member Directly'
+                        ) : (
+                          <>
+                            <Mail className="h-3.5 w-3.5" />
+                            Send Invitation
+                          </>
+                        )}
                       </AdminButton>
                     </form>
                   )}
-                  <div className="divide-y divide-[#E8E8E8] text-xs">
-                    {(settingsData.staff || []).map((st: StaffUser) => (
-                      <div key={st.id} className="py-2.5 flex justify-between items-center">
-                        <span className="text-[#1F2937] font-medium">
-                          {st.name} <span className="text-[#6B7280] font-normal">({st.email})</span>
-                        </span>
-                        <AdminBadge tone="neutral">{st.role}</AdminBadge>
+
+                  {lastInviteFeedback && (
+                    <div
+                      className={`rounded-lg border px-3 py-2.5 text-xs space-y-2 ${
+                        lastInviteFeedback.status === 'failed'
+                          ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                          : 'border-[#BBF7D0] bg-[#ECFDF5] text-[#166534]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          {lastInviteFeedback.status === 'failed' ? (
+                            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                          ) : (
+                            <Check className="h-4 w-4 shrink-0 mt-0.5 text-[#15803D]" />
+                          )}
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="font-semibold">
+                              {lastInviteFeedback.status === 'sent'
+                                ? `Invitation email sent to ${lastInviteFeedback.email}`
+                                : lastInviteFeedback.status === 'accepted'
+                                  ? `${lastInviteFeedback.email} is now active`
+                                  : `Email could not be delivered to ${lastInviteFeedback.email}`}
+                            </p>
+                            {lastInviteFeedback.error && (
+                              <p className="text-[11px] leading-relaxed break-words">{lastInviteFeedback.error}</p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLastInviteFeedback(null)}
+                          className="text-current opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+                          aria-label="Dismiss notice"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                    ))}
+
+                      {lastInviteFeedback.inviteUrl && (
+                        <div className="pt-1 space-y-1">
+                          <p className="text-[11px] font-medium">
+                            Share this secure one-time invitation link manually (expires in 72h):
+                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              readOnly
+                              value={lastInviteFeedback.inviteUrl}
+                              onFocus={(e) => e.currentTarget.select()}
+                              className="flex-1 min-w-0 rounded border border-[#FECACA] bg-white px-2 py-1 text-[11px] font-mono text-[#1F2937]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(lastInviteFeedback.inviteUrl || '');
+                                setCopiedInviteUrl(true);
+                                showToast('Invitation link copied', 'success');
+                                window.setTimeout(() => setCopiedInviteUrl(false), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1F2937] hover:bg-[#F9FAFB] cursor-pointer shrink-0"
+                            >
+                              {copiedInviteUrl ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
+                              {copiedInviteUrl ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="divide-y divide-[#E8E8E8] text-xs">
+                    {(settingsData.staff || []).map((st: StaffUser) => {
+                      const invStatus = st.invitation_status || (st.is_active === 0 ? 'pending' : 'accepted');
+                      const isAccepted = invStatus === 'accepted' && st.is_active !== 0;
+                      const badgeMeta: { label: string; className: string } =
+                        invStatus === 'accepted'
+                          ? { label: 'Accepted', className: 'bg-[#ECFDF5] text-[#15803D] border-[#BBF7D0]' }
+                          : invStatus === 'sent'
+                            ? { label: 'Sent', className: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]' }
+                            : invStatus === 'failed'
+                              ? { label: 'Failed', className: 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]' }
+                              : invStatus === 'expired'
+                                ? { label: 'Expired', className: 'bg-[#F3F4F6] text-[#4B5563] border-[#D1D5DB]' }
+                                : { label: 'Pending', className: 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]' };
+
+                      return (
+                        <div key={st.id} className="py-3 space-y-2">
+                          <div className="flex flex-wrap justify-between items-start gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[#1F2937] font-medium truncate">
+                                {st.name}{' '}
+                                <span className="text-[#6B7280] font-normal">({st.email})</span>
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <span
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium ${badgeMeta.className}`}
+                                >
+                                  {badgeMeta.label}
+                                </span>
+                                <AdminBadge tone="neutral" className="text-[10px] py-0.5 capitalize">
+                                  {st.role}
+                                </AdminBadge>
+                                {!isAccepted && st.invitation_attempts ? (
+                                  <span className="text-[10px] text-[#6B7280]">
+                                    {st.invitation_attempts} attempt{st.invitation_attempts === 1 ? '' : 's'}
+                                  </span>
+                                ) : null}
+                                {invStatus === 'sent' && st.invitation_sent_at && (
+                                  <span className="text-[10px] text-[#6B7280]">
+                                    Sent {new Date(st.invitation_sent_at).toLocaleDateString()}
+                                  </span>
+                                )}
+                                {invStatus === 'sent' && st.invitation_expires_at && (
+                                  <span className="text-[10px] text-[#6B7280]">
+                                    · Expires {new Date(st.invitation_expires_at).toLocaleDateString()}
+                                  </span>
+                                )}
+                                {isAccepted && st.invitation_accepted_at && (
+                                  <span className="text-[10px] text-[#6B7280]">
+                                    Joined {new Date(st.invitation_accepted_at).toLocaleDateString()}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {staff.role === 'owner' && !isAccepted && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={resendingStaffId === st.id || revokingStaffId === st.id}
+                                  onClick={async () => {
+                                    setResendingStaffId(st.id);
+                                    setLastInviteFeedback(null);
+                                    setCopiedInviteUrl(false);
+                                    try {
+                                      const res = await apiFetch<any>(`/api/admin/staff/${st.id}/resend-invite`, {
+                                        method: 'POST',
+                                        authScope: 'admin',
+                                      });
+                                      if (res?.emailSent) {
+                                        setLastInviteFeedback({
+                                          email: st.email,
+                                          status: 'sent',
+                                          provider: res.provider,
+                                        });
+                                        showToast(`Invitation resent to ${st.email}`, 'success');
+                                      } else {
+                                        setLastInviteFeedback({
+                                          email: st.email,
+                                          status: 'failed',
+                                          provider: res?.provider,
+                                          error: res?.error || 'Could not deliver invitation email.',
+                                          inviteUrl: res?.inviteUrl,
+                                        });
+                                        showToast('Resend failed — see error details', 'error');
+                                      }
+                                      await loadTab();
+                                    } catch (err: any) {
+                                      const errMsg = err?.message || 'Could not resend invitation.';
+                                      setLastInviteFeedback({
+                                        email: st.email,
+                                        status: 'failed',
+                                        error: errMsg,
+                                      });
+                                      showToast(errMsg, 'error');
+                                    } finally {
+                                      setResendingStaffId(null);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#E8E8E8] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 cursor-pointer"
+                                >
+                                  {resendingStaffId === st.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="h-3 w-3" />
+                                  )}
+                                  Resend Invitation
+                                </button>
+
+                                {confirmRevokeStaffId === st.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={revokingStaffId === st.id}
+                                      onClick={async () => {
+                                        setRevokingStaffId(st.id);
+                                        try {
+                                          await apiFetch(`/api/admin/staff/${st.id}/invite`, {
+                                            method: 'DELETE',
+                                            authScope: 'admin',
+                                          });
+                                          showToast('Invitation revoked', 'success');
+                                          setConfirmRevokeStaffId(null);
+                                          await loadTab();
+                                        } catch (err: any) {
+                                          showToast(err?.message || 'Could not revoke invitation', 'error');
+                                        } finally {
+                                          setRevokingStaffId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center rounded-md border border-[#FECACA] bg-[#DC2626] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer"
+                                    >
+                                      {revokingStaffId === st.id ? 'Removing…' : 'Confirm'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRevokeStaffId(null)}
+                                      className="inline-flex items-center rounded-md border border-[#E8E8E8] bg-white px-2 py-1 text-[11px] font-medium text-[#4B5563] hover:bg-[#F7F7F8] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRevokeStaffId(st.id)}
+                                    title="Revoke invitation"
+                                    aria-label={`Revoke invitation for ${st.email}`}
+                                    className="inline-flex items-center rounded-md border border-[#FECACA] bg-white p-1.5 text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {!isAccepted && st.invitation_error && (
+                            <p className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1.5 text-[11px] text-[#B91C1C] break-words">
+                              {st.invitation_error}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </AdminCard>
 
@@ -2953,11 +3369,22 @@ export function AdminPage() {
                         <AdminBadge tone="neutral">{c.type}</AdminBadge>
                       </div>
                       <p className="text-xs text-[#6B7280]">{c.description}</p>
-                      <p className="text-[11px] font-mono text-[#6B7280]">/collections/{c.slug}</p>
+                      <p className="text-[11px] font-mono text-[#6B7280]">/collection/{c.slug}</p>
                     </div>
-                    <AdminButton size="sm" variant="outline" onClick={() => setEditingCollection(c)}>
-                      Edit
-                    </AdminButton>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <AdminButton size="sm" variant="outline" onClick={() => setEditingCollection(c)}>
+                        Edit
+                      </AdminButton>
+                      <AdminButton
+                        size="sm"
+                        variant="danger"
+                        aria-label={`Delete ${c.title}`}
+                        title="Delete collection"
+                        onClick={() => setDeletingCollection(c)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </AdminButton>
+                    </div>
                   </AdminCard>
                 ))}
               </div>
@@ -3221,14 +3648,29 @@ export function AdminPage() {
                       </div>
                     </div>
                     <div className="divide-y divide-[#E8E8E8] text-xs tabular-nums">
-                      {giftCards.map((g) => (
-                        <div key={g.id} className="py-2.5 flex justify-between">
-                          <span className="font-mono font-semibold text-[#1F2937]">{g.code}</span>
-                          <span className="text-[#4B5563]">
-                            Balance: {formatMoney(g.balance, 'PKR')} / {formatMoney(g.initial_balance, 'PKR')}
-                          </span>
-                        </div>
-                      ))}
+                      {giftCards.length === 0 ? (
+                        <p className="py-6 text-center text-[#6B7280]">No gift cards issued yet.</p>
+                      ) : (
+                        giftCards.map((g) => (
+                          <div key={g.id} className="py-2.5 flex items-center justify-between gap-3">
+                            <span className="font-mono font-semibold text-[#1F2937]">{g.code}</span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-[#4B5563]">
+                                Balance: {formatMoney(g.balance, 'PKR')} / {formatMoney(g.initial_balance, 'PKR')}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Delete gift card ${g.code}`}
+                                title="Delete gift card"
+                                onClick={() => setDeletingGiftCard(g)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E8E8E8] text-[#6B7280] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </AdminCard>
                 </div>
@@ -3644,12 +4086,16 @@ export function AdminPage() {
           ].map((m) => {
             const Icon = m.icon;
             const active = tab === m.id;
+            const href = getAdminTabPath(m.id);
             return (
               <a
                 key={m.id}
-                href={getAdminTabPath(m.id)}
-                onClick={(e) => handleNavLinkClick(e, m.id)}
-                aria-current={active ? 'page' : undefined}
+                href={href}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  selectTab(m.id);
+                }}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium cursor-pointer ${
                   active ? 'text-[#1F2937] bg-[#F3F4F6]' : 'text-[#6B7280]'
                 }`}
@@ -4079,6 +4525,67 @@ export function AdminPage() {
             showToast(err?.message || 'Failed to delete discount code', 'error');
           } finally {
             setDeletingDiscountBusy(false);
+          }
+        }}
+      />
+
+      {/* DELETE GIFT CARD CONFIRMATION */}
+      <AdminConfirmDialog
+        open={Boolean(deletingGiftCard)}
+        onCancel={() => setDeletingGiftCard(null)}
+        title={`Delete gift card ${deletingGiftCard?.code || ''}?`}
+        message="This permanently removes the gift card so it can no longer be redeemed at checkout."
+        confirmLabel="Delete Gift Card"
+        tone="danger"
+        loading={deletingGiftCardBusy}
+        onConfirm={async () => {
+          if (!deletingGiftCard) return;
+          setDeletingGiftCardBusy(true);
+          try {
+            await apiFetch(`/api/admin/gift-cards/${deletingGiftCard.id}`, {
+              method: 'DELETE',
+              authScope: 'admin',
+            });
+            showToast(`Deleted gift card ${deletingGiftCard.code}`, 'success');
+            setDeletingGiftCard(null);
+            await loadTab();
+          } catch (err: any) {
+            showToast(err?.message || 'Failed to delete gift card', 'error');
+          } finally {
+            setDeletingGiftCardBusy(false);
+          }
+        }}
+      />
+
+      {/* DELETE COLLECTION CONFIRMATION */}
+      <AdminConfirmDialog
+        open={Boolean(deletingCollection)}
+        onCancel={() => setDeletingCollection(null)}
+        title={`Delete collection "${deletingCollection?.title || ''}"?`}
+        message="This permanently removes this collection from your store. Your products inside it will stay safe in the catalog."
+        confirmLabel="Delete Collection"
+        tone="danger"
+        loading={deletingCollectionBusy}
+        onConfirm={async () => {
+          if (!deletingCollection) return;
+          setDeletingCollectionBusy(true);
+          try {
+            await apiFetch(`/api/admin/collections/${deletingCollection.id}`, {
+              method: 'DELETE',
+              authScope: 'admin',
+            });
+            if (editingCollection?.id === deletingCollection.id) {
+              setEditingCollection(null);
+            }
+            showToast(`Deleted collection "${deletingCollection.title}"`, 'success');
+            setDeletingCollection(null);
+            await loadTab();
+            await refreshBootstrap();
+            window.dispatchEvent(new Event('obkd:catalog-updated'));
+          } catch (err: any) {
+            showToast(err?.message || 'Failed to delete collection', 'error');
+          } finally {
+            setDeletingCollectionBusy(false);
           }
         }}
       />

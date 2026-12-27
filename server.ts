@@ -49,6 +49,9 @@ function buildWorkerEnv(): Env {
     GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
     GOOGLE_GENAI_API_KEY: process.env.GOOGLE_GENAI_API_KEY,
     AI_MONTHLY_BUDGET_USD: process.env.AI_MONTHLY_BUDGET_USD,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO,
   };
 }
 
@@ -168,26 +171,16 @@ async function startServer() {
     const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(
       express.static(distDir, {
-        etag: true,
+        maxAge: 0,
         setHeaders(res, filePath) {
-          const normalized = filePath.replace(/\\/g, '/');
-          if (
-            normalized.endsWith('.html') ||
-            normalized.endsWith('/sw.js') ||
-            normalized.endsWith('/version.json')
-          ) {
+          if (filePath.endsWith('.html') || filePath.endsWith('sw.js') || filePath.endsWith('version.json')) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-            res.setHeader('CDN-Cache-Control', 'no-store');
-            res.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
-            res.setHeader('Surrogate-Control', 'no-store');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
-          } else if (normalized.includes('/src/assets/images/')) {
+          } else if (/[\\/]src[\\/]assets[\\/]|[\\/]images[\\/]/.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-          } else if (normalized.includes('/assets/')) {
+          } else if (/[\\/]assets[\\/]/.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else {
-            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }
         },
       })
@@ -239,11 +232,7 @@ async function startServer() {
       }
 
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-      res.setHeader('CDN-Cache-Control', 'no-store');
-      res.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
-      res.setHeader('Surrogate-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
       return res.sendFile(indexPath);
     });
   } else {

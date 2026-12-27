@@ -5,11 +5,29 @@ import { apiFetch } from '../../utils/api';
 import { formatMoney } from '../../utils/format';
 import { DetailDrawerShell } from '../showcase/DetailDrawerShell';
 import { ZoomableFrontImage } from '../showcase/ZoomableFrontImage';
+import { ProductStarRating } from '../showcase/ProductStarRating';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from '../showcase/ShopifyCheckoutModal';
 import { SEED_SHOWCASE_DRESSES } from '../../data/seedCatalog';
 import { AutoFitGarmentFace } from './AutoFitGarmentHanger';
 import { isBagKeyword, isFootwearKeyword, isKnownTransparentCutoutUrl } from '../ui/DesignSystem';
 import type { Product, ProductVariant, ShowcaseConfig, ShowcaseDress } from '../../types/store';
+import {
+  MISSING_OPTIONS_MESSAGE,
+  buildVariantSummary,
+  findMatchingVariant,
+  formatShowcaseSize,
+  isLightSwatch,
+  normalizeStringList,
+  resolveColorSwatch,
+  resolveShowcaseOptions,
+  validateRequiredOptions,
+} from '../showcase/showcaseOptions';
+import { useFullSectionReveal } from '../showcase/useFullSectionReveal';
+import {
+  fetchShowcasePayload,
+  getCachedShowcasePayload,
+  invalidateShowcaseCache,
+} from '../../utils/showcaseData';
 
 interface CollectionShowcaseProps {
   dresses?: ShowcaseDress[];
@@ -41,7 +59,7 @@ const DRESS_DROP_SHADOW = [
   'drop-shadow(4px 8px 10px rgba(0, 0, 0, 0.10))',
   'drop-shadow(1px 2px 3px rgba(0, 0, 0, 0.06))',
 ].join(' ');
-const MOBILE_DRESS_DROP_SHADOW = 'drop-shadow(3px 6px 8px rgba(0, 0, 0, 0.12))';
+const DRESS_DROP_SHADOW_MOBILE = 'drop-shadow(0 6px 10px rgba(0, 0, 0, 0.13))';
 const DETAILS_VIEWER_SHADOW = 'drop-shadow(6px 8px 6px rgba(0,0,0,0.16))';
 const DEFAULT_GLOW_COLOR = '#c2185b';
 const FALLBACK_GLOW_BY_TOKEN: Record<string, string> = {
@@ -62,7 +80,7 @@ const BAG_DIMS = {
 
 const CARD_WIDTH: Record<ViewportTier, number> = { mobile: 158, tablet: 192, desktop: 224 };
 const SIDE_SCALE_X: Record<ViewportTier, number> = { mobile: 0.44, tablet: 0.48, desktop: 0.50 };
-const OPEN_SCALE: Record<ViewportTier, number> = { mobile: 1.0, tablet: 1.06, desktop: 1.10 };
+const OPEN_SCALE: Record<ViewportTier, number> = { mobile: 1.09, tablet: 1.14, desktop: 1.19 };
 const MAX_STEP_X: Record<ViewportTier, number> = { mobile: 36, tablet: 46, desktop: 54 };
 const MIN_STEP_X: Record<ViewportTier, number> = { mobile: 22, tablet: 28, desktop: 34 };
 const CLEAR_GAP_PX: Record<ViewportTier, number> = { mobile: 10, tablet: 14, desktop: 18 };
@@ -90,13 +108,6 @@ function resolveAssetUrl(src: string | undefined, fallbackSrc?: string): string 
     return FALLBACK_FRONT_BY_TOKEN[key] || FALLBACK_FRONT_BY_TOKEN.charcoal;
   }
   return s.replace(/(\/src\/assets\/images\/(?:cutout_[a-z_]+|shoe_[a-z_]+_cutout))\.png(\?.*)?$/i, '$1.webp$2');
-}
-
-function isDistinctAssetUrl(candidate: string | undefined, front: string): boolean {
-  const c = String(candidate || '').trim();
-  if (!c) return false;
-  if (!front) return true;
-  return c.split('#')[0].split('?')[0].trim() !== front.split('#')[0].split('?')[0].trim();
 }
 
 function hashDressKey(key: string): number {
@@ -234,13 +245,14 @@ interface BuySnapshot {
   slotKey: string;
   dress: ShowcaseDress;
   size: string;
+  color: string;
+  extraSelections: Record<string, string>;
+  variantLabel: string;
   waUrl: string;
   tier: ViewportTier;
   startRect: { left: number; top: number; width: number; height: number };
   reducedMotion: boolean;
 }
-
-let cachedShowcasePayload: { dresses: ShowcaseDress[]; defaultCenterIndex?: number; config?: Partial<ShowcaseConfig>; fetchedAt: number } | null = null;
 
 const DEFAULT_DRESS_EYEBROW = 'Outfits By KD · Atelier Lineup';
 const DEFAULT_DRESS_HEADING = 'Collection Showcase';
@@ -255,29 +267,39 @@ export function CollectionShowcase({
   heading,
   subtitle,
 }: CollectionShowcaseProps) {
-  const { settings, currency, addToCart, showToast, guestSessionId } = useStore();
+  const {
+    settings,
+    currency,
+    customer,
+    addToCart,
+    removeFromCart,
+    isItemTaken,
+    markItemTaken,
+    releaseItemTaken,
+    showToast,
+    guestSessionId,
+  } = useStore();
+  const pendingTakenRef = useRef<{ takenKey: string; variantId: number } | null>(null);
+  const initialShared = dressesProp === undefined ? getCachedShowcasePayload() : null;
 
   const [liveDresses, setLiveDresses] = useState<ShowcaseDress[]>(
-    () => dressesProp ?? cachedShowcasePayload?.dresses ?? []
+    () => dressesProp ?? initialShared?.dresses ?? []
   );
   const [liveConfig, setLiveConfig] = useState<Partial<ShowcaseConfig>>(
-    () => cachedShowcasePayload?.config ?? {}
+    () => initialShared?.config ?? {}
   );
-  const [loading, setLoading] = useState<boolean>(() => dressesProp === undefined && cachedShowcasePayload === null);
+  const [loading, setLoading] = useState<boolean>(
+    () => dressesProp === undefined && initialShared === null
+  );
   const [loadError, setLoadError] = useState(false);
 
   const dresses = useMemo<ShowcaseDress[]>(() => {
     const rawList = dressesProp !== undefined ? dressesProp : liveDresses;
     return rawList.map((d) => {
       const front = resolveAssetUrl(d.frontImage);
-      const rawBack = d.backImage ? resolveAssetUrl(d.backImage) : '';
-      const rawSide = d.sideImage ? resolveAssetUrl(d.sideImage) : '';
-      const side = isDistinctAssetUrl(rawSide, front)
-        ? rawSide
-        : isDistinctAssetUrl(rawBack, front)
-        ? rawBack
-        : rawSide || front;
-      const back = rawBack || front;
+      const back = resolveAssetUrl(d.backImage, front);
+      const rawSide = d.sideImage ? resolveAssetUrl(d.sideImage, front) : '';
+      const side = rawSide && rawSide !== front ? rawSide : back && back !== front ? back : rawSide || front;
       const salePrice =
         d.salePrice !== undefined && d.salePrice !== null && Number(d.salePrice) < Number(d.price)
           ? Number(d.salePrice)
@@ -288,7 +310,10 @@ export function CollectionShowcase({
         backImage: back,
         sideImage: side,
         salePrice,
-        sizes: Array.isArray(d.sizes) && d.sizes.length > 0 ? d.sizes : ['S', 'M', 'L'],
+        sizes: normalizeStringList(d.sizes),
+        colors: normalizeStringList(d.colors),
+        options: Array.isArray(d.options) ? d.options : [],
+        variants: Array.isArray(d.variants) ? d.variants : [],
       };
     });
   }, [dressesProp, liveDresses]);
@@ -321,6 +346,8 @@ export function CollectionShowcase({
   // Details & Buy-to-bag state
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedSize, setSelectedSize] = useState('');
+  const [selectedColor, setSelectedColor] = useState('');
+  const [extraSelections, setExtraSelections] = useState<Record<string, string>>({});
   const [sizePrompt, setSizePrompt] = useState(false);
   const [buyAnimPhase, setBuyAnimPhase] = useState<BuyAnimPhase>('idle');
   const [buyingDressId, setBuyingDressId] = useState<string | null>(null);
@@ -359,7 +386,7 @@ export function CollectionShowcase({
     };
   }, []);
 
-  // Load live dresses and headings from API when uncontrolled
+  // Load live dresses and headings from shared showcase cache/prefetch when uncontrolled
   useEffect(() => {
     if (dressesProp !== undefined) {
       setLoading(false);
@@ -367,31 +394,24 @@ export function CollectionShowcase({
       return;
     }
     let cancelled = false;
-    const loadShowcase = async (usePrefetch: boolean) => {
+    const loadShowcase = async (forceFresh: boolean) => {
       try {
-        let data: any = null;
-        const win = window as any;
-        if (usePrefetch && win.__OBKD_PREFETCH__?.showcase) {
-          const p = win.__OBKD_PREFETCH__.showcase;
-          win.__OBKD_PREFETCH__.showcase = null;
-          data = await p;
-        }
-        if (!data) {
-          const res = await fetch(`/api/showcase?_t=${Date.now()}`, { cache: 'no-store' });
-          if (!res.ok) throw new Error('Failed to load showcase');
-          data = await res.json();
-        }
+        const data = await fetchShowcasePayload({ forceFresh, usePrefetch: !forceFresh });
         if (cancelled) return;
-        const list = Array.isArray(data?.dresses) ? data.dresses.slice(0, 15) : [];
-        const cfg = data?.config && typeof data.config === 'object' ? data.config : {};
-        const centerIdx = typeof data?.defaultCenterIndex === 'number' ? data.defaultCenterIndex : 0;
-        cachedShowcasePayload = { dresses: list, defaultCenterIndex: centerIdx, config: cfg, fetchedAt: Date.now() };
-        setLiveConfig(cfg);
-        setLiveDresses(list);
-        setSelectedIndex(list.length > 0 ? Math.max(0, Math.min(centerIdx, list.length - 1)) : 0);
-        setLoadError(false);
+        if (data) {
+          const list = Array.isArray(data.dresses) ? data.dresses.slice(0, 50) : [];
+          setLiveConfig(data.config || {});
+          setLiveDresses(list);
+          setSelectedIndex(
+            list.length > 0 ? Math.max(0, Math.min(data.defaultCenterIndex || 0, list.length - 1)) : 0
+          );
+          setLoadError(false);
+        } else if (!getCachedShowcasePayload()) {
+          setLiveDresses(SEED_SHOWCASE_DRESSES.slice(0, 7));
+          setLoadError(false);
+        }
       } catch {
-        if (!cancelled && !cachedShowcasePayload) {
+        if (!cancelled && !getCachedShowcasePayload()) {
           setLiveDresses(SEED_SHOWCASE_DRESSES.slice(0, 7));
           setLoadError(false);
         }
@@ -400,65 +420,39 @@ export function CollectionShowcase({
       }
     };
 
-    loadShowcase(true);
+    loadShowcase(false);
     const onUpdated = () => {
-      cachedShowcasePayload = null;
-      loadShowcase(false);
+      invalidateShowcaseCache();
+      loadShowcase(true);
     };
     window.addEventListener('obkd:showcase-updated', onUpdated);
+    window.addEventListener('obkd:catalog-updated', onUpdated);
     return () => {
       cancelled = true;
       window.removeEventListener('obkd:showcase-updated', onUpdated);
+      window.removeEventListener('obkd:catalog-updated', onUpdated);
     };
   }, [dressesProp]);
 
-  // Preload garment WebP images lazily when nearing viewport (keeps initial mobile paint fast)
+  // Preload all garment side, front, and empty-hanger WebP images immediately in parallel
   useEffect(() => {
     if (typeof window === 'undefined' || dresses.length === 0) return;
-    const el = showcaseRootRef.current;
-    let started = false;
+    const urls = new Set<string>([EMPTY_HANGER_URL]);
+    dresses.forEach((d) => {
+      if (d.sideImage) urls.add(d.sideImage);
+      if (d.frontImage) urls.add(d.frontImage);
+    });
     const imgs: HTMLImageElement[] = [];
-
-    const runPreload = () => {
-      if (started) return;
-      started = true;
-      const isMobile = window.innerWidth < 640;
-      const urls = new Set<string>([EMPTY_HANGER_URL]);
-      dresses.forEach((d) => {
-        if (d.sideImage) urls.add(d.sideImage);
-        if (d.frontImage) urls.add(d.frontImage);
-      });
-      urls.forEach((raw) => {
-        const src =
-          isMobile && /\/src\/assets\/images\/cutout_[a-z_]+\.webp/i.test(raw) && !/hanger_empty/i.test(raw)
-            ? raw.replace(/\.webp(\?.*)?$/i, '-sm.webp$1')
-            : raw;
-        if (preloadedUrlsRef.current.has(src)) return;
-        preloadedUrlsRef.current.add(src);
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.decoding = 'async';
-        img.src = src;
-        imgs.push(img);
-      });
-    };
-
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      runPreload();
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          runPreload();
-          io.disconnect();
-        }
-      },
-      { rootMargin: '360px 0px' }
-    );
-    io.observe(el);
+    urls.forEach((src) => {
+      if (preloadedUrlsRef.current.has(src)) return;
+      preloadedUrlsRef.current.add(src);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.decoding = 'async';
+      img.src = src;
+      imgs.push(img);
+    });
     return () => {
-      io.disconnect();
       imgs.length = 0;
     };
   }, [dresses]);
@@ -563,7 +557,7 @@ export function CollectionShowcase({
   const cardWidth = CARD_WIDTH[viewportTier];
   const cardHeight = Math.round((cardWidth * 4) / 3);
   const hookOffsetY = Math.round(cardHeight * HOOK_TOP_RATIO);
-  const stageHeight = cardHeight + 76;
+  const stageHeight = cardHeight + 100;
 
   // Dynamic tight boutique rack geometry (fixed, zero sliding, guaranteed no clipping or overlap)
   const rackLayout = useMemo(() => {
@@ -575,9 +569,13 @@ export function CollectionShowcase({
     const halfSide = cardWidth * (350 / 600) * 0.5 * sideScaleX;
     const sidePad = 14;
     const availForSteps = Math.max(0, W - sidePad * 2 - halfFront * 2 - clearGap * 2 - halfSide * 2);
+    const adaptiveMinStep =
+      total > 1
+        ? Math.min(MIN_STEP_X[viewportTier], Math.max(10, (W - sidePad * 2 - halfSide * 2) / (total - 1)))
+        : MIN_STEP_X[viewportTier];
     const stepX =
       total > 1
-        ? Math.max(MIN_STEP_X[viewportTier], Math.min(MAX_STEP_X[viewportTier], availForSteps / (total - 1)))
+        ? Math.max(adaptiveMinStep, Math.min(MAX_STEP_X[viewportTier], availForSteps / (total - 1)))
         : MAX_STEP_X[viewportTier];
     const partPx = total > 1 ? Math.max(0, Math.ceil(halfFront + clearGap - (stepX - halfSide))) : 0;
     const baseSpan = (Math.max(1, total) - 1) * stepX;
@@ -600,55 +598,28 @@ export function CollectionShowcase({
 
   // Refs for direct 180-FPS DOM transforms (no React state per pointer move / frame)
   const showcaseRootRef = useRef<HTMLElement | null>(null);
+  const hangerStaggerMs = total <= 7 ? 185 : Math.max(95, Math.round(1350 / Math.max(1, total)));
+  const hangerSettleMs = Math.max(1100, (Math.max(1, total) - 1) * hangerStaggerMs + 1020);
+  const {
+    hasEntered: rackHasEntered,
+    settled: rackEntranceSettled,
+    enterCycle: rackEnterCycle,
+    forceSettle: forceRackSettle,
+  } = useFullSectionReveal(showcaseRootRef, {
+    immediate: previewMode,
+    disabled: prefersReducedMotion,
+    settleMs: hangerSettleMs,
+    readyKey: `${loading}-${total}`,
+    replay: true,
+  });
   const inViewRef = useRef(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [clothesEntered, setClothesEntered] = useState<boolean>(previewMode);
   const slotRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const outerRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const innerRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const sideFaceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const frontFaceRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const bagAnchorRef = useRef<HTMLDivElement | null>(null);
-
-  // Fast overlapping diagonal hanger drop-in when scrolled into view
-  useEffect(() => {
-    if (previewMode) {
-      setClothesEntered(true);
-      return;
-    }
-    const el = stageRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setClothesEntered(true);
-      return;
-    }
-    let rafId: number | undefined;
-    let visible = false;
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.22) {
-            if (!visible) {
-              visible = true;
-              if (rafId) window.cancelAnimationFrame(rafId);
-              rafId = window.requestAnimationFrame(() => setClothesEntered(true));
-            }
-          } else if (!entry.isIntersecting || entry.intersectionRatio <= 0.03) {
-            if (visible || entry.boundingClientRect.top > window.innerHeight * 0.9 || entry.boundingClientRect.bottom < 0) {
-              visible = false;
-              if (rafId) window.cancelAnimationFrame(rafId);
-              setClothesEntered(false);
-            }
-          }
-        }
-      },
-      { threshold: [0, 0.03, 0.22, 0.5], rootMargin: '0px' }
-    );
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [previewMode, total]);
 
   const turnStatesRef = useRef<Record<string, TurnState>>({});
   const swingStatesRef = useRef<Record<string, { angle: number; vel: number }>>({});
@@ -660,7 +631,6 @@ export function CollectionShowcase({
   const detailsOpenRef = useRef<boolean>(false);
   detailsOpenRef.current = detailsOpen;
   const didDragRef = useRef(false);
-  const lastPointerTypeRef = useRef<string>('mouse');
 
   const physRef = useRef<{
     x: number;
@@ -684,6 +654,27 @@ export function CollectionShowcase({
 
   const rodRef = useRef<HTMLDivElement | null>(null);
   const stackShadowRef = useRef<HTMLDivElement | null>(null);
+  const styleCacheRef = useRef<{
+    rodLeft: string;
+    rodWidth: string;
+    shLeft: string;
+    shWidth: string;
+    zIndex: Record<string, string>;
+    sideVis: Record<string, string>;
+    frontVis: Record<string, string>;
+    opacity: Record<string, string>;
+    filter: Record<string, string>;
+  }>({
+    rodLeft: '',
+    rodWidth: '',
+    shLeft: '',
+    shWidth: '',
+    zIndex: {},
+    sideVis: {},
+    frontVis: {},
+    opacity: {},
+    filter: {},
+  });
   const renderedCentersRef = useRef<{
     centers: number[];
     minEdge: number;
@@ -762,6 +753,7 @@ export function CollectionShowcase({
       cardWidth: cw,
       rackLayout: layout,
       hookOffsetY: hOffY,
+      viewportTier: tier,
       prefersReducedMotion: reduced,
       buyAnimPhase: phase,
       buyingDressId: buyId,
@@ -814,17 +806,60 @@ export function CollectionShowcase({
         ? easeInOutCubic(turnStatesRef.current[activeTurnKey]?.p ?? 0)
         : 0;
 
-    const { stepX: sx, partPx, halfSide, sideScaleX, openScale, rowStartX } = layout;
+    const { stepX: sx, partPx, halfSide, halfFront, sideScaleX, openScale, rowStartX } = layout;
+    const sidePad = tier === 'mobile' ? 14 : 20;
+    const hasLeftNeighbor = activeTurnSlotIdx > 0;
+    const hasRightNeighbor = activeTurnSlotIdx >= 0 && activeTurnSlotIdx < count - 1;
 
-    // Gentle edge-safe shift only when an outer garment opens, keeping every garment inside the viewport
+    // Exact edge-safe parting & centering: never subtract phantom left/right neighbors when
+    // opening the first (leftmost) or last (rightmost) garment, and cap parting width so
+    // BOTH left and right sides ALWAYS stay inside [sidePad, W - sidePad].
+    let partLeftPx = hasLeftNeighbor ? partPx * activeTurnBoost : 0;
+    let partRightPx = hasRightNeighbor ? partPx * activeTurnBoost : 0;
     let rowShiftX = 0;
+
     if (activeTurnSlotIdx >= 0 && activeTurnBoost > 0.001) {
-      const leftMostRaw = rowStartX - partPx * activeTurnBoost - halfSide;
-      const rightMostRaw = rowStartX + (count - 1) * sx + partPx * activeTurnBoost + halfSide;
-      if (leftMostRaw < 12) {
-        rowShiftX += 12 - leftMostRaw;
-      } else if (rightMostRaw > W - 12) {
-        rowShiftX -= rightMostRaw - (W - 12);
+      const openLeft = rowStartX + activeTurnSlotIdx * sx - halfFront;
+      const openRight = rowStartX + activeTurnSlotIdx * sx + halfFront;
+      const rawLeft = hasLeftNeighbor ? Math.min(openLeft, rowStartX - partLeftPx - halfSide) : openLeft;
+      const rawRight = hasRightNeighbor
+        ? Math.max(openRight, rowStartX + (count - 1) * sx + partRightPx + halfSide)
+        : openRight;
+
+      const maxSpan = Math.max(120, W - sidePad * 2);
+      const rawSpan = rawRight - rawLeft;
+      if (rawSpan > maxSpan) {
+        const baseNoPartLeft = hasLeftNeighbor ? Math.min(openLeft, rowStartX - halfSide) : openLeft;
+        const baseNoPartRight = hasRightNeighbor
+          ? Math.max(openRight, rowStartX + (count - 1) * sx + halfSide)
+          : openRight;
+        const baseSpanWidth = baseNoPartRight - baseNoPartLeft;
+        const extraBudget = Math.max(0, maxSpan - baseSpanWidth);
+        const desiredExtra = partLeftPx + partRightPx;
+        if (desiredExtra > 0) {
+          const scale = Math.min(1, extraBudget / desiredExtra);
+          partLeftPx *= scale;
+          partRightPx *= scale;
+        }
+      }
+
+      const adjLeft = hasLeftNeighbor ? Math.min(openLeft, rowStartX - partLeftPx - halfSide) : openLeft;
+      const adjRight = hasRightNeighbor
+        ? Math.max(openRight, rowStartX + (count - 1) * sx + partRightPx + halfSide)
+        : openRight;
+
+      if (adjRight - adjLeft > maxSpan) {
+        rowShiftX = (W - (adjLeft + adjRight)) / 2;
+      } else if (adjLeft < sidePad) {
+        rowShiftX = sidePad - adjLeft;
+      } else if (adjRight > W - sidePad) {
+        rowShiftX = W - sidePad - adjRight;
+      }
+    } else {
+      const restLeft = rowStartX - halfSide;
+      const restRight = rowStartX + (count - 1) * sx + halfSide;
+      if (restLeft < sidePad || restRight > W - sidePad) {
+        rowShiftX = (W - (restLeft + restRight)) / 2;
       }
     }
 
@@ -840,15 +875,15 @@ export function CollectionShowcase({
       const p = st?.p ?? 0;
       const e = easeInOutCubic(p);
 
-      // Part left/right neighbors away cleanly with ZERO overlap when active garment opens front view
+      // Part left/right neighbors away cleanly with ZERO overlap and guaranteed viewport fit
       let nudgeX = 0;
       if (activeTurnSlotIdx >= 0 && i !== activeTurnSlotIdx && activeTurnBoost > 0.001) {
-        nudgeX = (i < activeTurnSlotIdx ? -1 : 1) * partPx * activeTurnBoost;
+        nudgeX = i < activeTurnSlotIdx ? -partLeftPx : partRightPx;
       }
 
       const centerX = rowStartX + i * sx + nudgeX + rowShiftX;
       nextCenters[i] = centerX;
-      const visHalf = halfSide + (layout.halfFront - halfSide) * e;
+      const visHalf = halfSide + (halfFront - halfSide) * e;
       if (centerX - visHalf < minGarmentEdgeX) minGarmentEdgeX = centerX - visHalf;
       if (centerX + visHalf > maxGarmentEdgeX) maxGarmentEdgeX = centerX + visHalf;
 
@@ -893,10 +928,10 @@ export function CollectionShowcase({
         }
       }
 
-      // Very gentle slow organic sway while idle
+      // Very gentle slow organic sway while idle (disabled on mobile to save low-end CPU/battery)
       const swayPhase = i * 1.23;
       const idleSwingDeg =
-        reduced || isRecoiling
+        reduced || isRecoiling || tier === 'mobile'
           ? 0
           : (Math.sin(tSec * 0.72 + swayPhase) * 0.65 + Math.sin(tSec * 0.31 + swayPhase * 1.5) * 0.25) *
             (1 - 0.6 * e);
@@ -914,7 +949,29 @@ export function CollectionShowcase({
         const isBuyingSlot = phase !== 'idle' && (buySlotKey ? key === buySlotKey : slot.dress.id === buyId);
         const isTop = isBuyingSlot || key === activeTurnKey || p > 0.05;
         // Closed stack layers naturally left-to-right just like the reference image
-        slotEl.style.zIndex = isBuyingSlot ? '55' : isTop ? '40' : String(10 + i);
+        const nextZ = isBuyingSlot ? '55' : isTop ? '40' : String(10 + i);
+        if (styleCacheRef.current.zIndex[key] !== nextZ) {
+          styleCacheRef.current.zIndex[key] = nextZ;
+          slotEl.style.zIndex = nextZ;
+        }
+
+        // Keep the main/active garment razor-sharp while softly stepping back other garments
+        const isMainActive = isBuyingSlot || (activeTurnSlotIdx >= 0 && i === activeTurnSlotIdx);
+        const hasOpenFocus = activeTurnSlotIdx >= 0 && activeTurnBoost > 0.001;
+        const nextOpacity =
+          !hasOpenFocus || isMainActive ? '1' : (1 - 0.42 * activeTurnBoost).toFixed(3);
+        const nextFilter =
+          !hasOpenFocus || isMainActive || tier === 'mobile'
+            ? 'none'
+            : `blur(${(activeTurnBoost * 1.2).toFixed(2)}px) saturate(${(1 - 0.22 * activeTurnBoost).toFixed(2)}) brightness(${(1 - 0.04 * activeTurnBoost).toFixed(2)})`;
+        if (styleCacheRef.current.opacity[key] !== nextOpacity) {
+          styleCacheRef.current.opacity[key] = nextOpacity;
+          slotEl.style.opacity = nextOpacity;
+        }
+        if (styleCacheRef.current.filter[key] !== nextFilter) {
+          styleCacheRef.current.filter[key] = nextFilter;
+          slotEl.style.filter = nextFilter;
+        }
       }
 
       const innerEl = innerRefs.current[key];
@@ -923,59 +980,84 @@ export function CollectionShowcase({
       if (isRecoiling && innerEl) {
         innerEl.style.transform = `rotateY(${recoilYawDeg.toFixed(2)}deg)`;
       } else if (innerEl && sideFaceEl && frontFaceEl) {
+        const cache = styleCacheRef.current;
         if (reduced) {
           innerEl.style.transform = 'rotateY(0deg)';
-          const showFront = p >= 0.5;
-          sideFaceEl.style.visibility = showFront ? 'hidden' : 'visible';
-          sideFaceEl.style.opacity = showFront ? '0' : '1';
-          sideFaceEl.style.zIndex = showFront ? '1' : '2';
+          const sVis = p < 0.5 ? 'visible' : 'hidden';
+          const fVis = p < 0.5 ? 'hidden' : 'visible';
+          if (cache.sideVis[key] !== sVis) {
+            cache.sideVis[key] = sVis;
+            sideFaceEl.style.visibility = sVis;
+          }
           sideFaceEl.style.transform = `scaleX(${sideScaleX.toFixed(3)})`;
-          frontFaceEl.style.visibility = showFront ? 'visible' : 'hidden';
-          frontFaceEl.style.opacity = showFront ? '1' : '0';
-          frontFaceEl.style.zIndex = showFront ? '2' : '1';
+          if (cache.frontVis[key] !== fVis) {
+            cache.frontVis[key] = fVis;
+            frontFaceEl.style.visibility = fVis;
+          }
           frontFaceEl.style.transform = 'scaleX(1)';
         } else if (p < 0.5) {
           const halfT = p / 0.5;
           const deg = halfT * 90 + bendYawDeg;
           const sxFace = sideScaleX + (0.86 - sideScaleX) * halfT;
           innerEl.style.transform = `rotateY(${deg.toFixed(2)}deg)`;
-          sideFaceEl.style.visibility = 'visible';
-          sideFaceEl.style.opacity = '1';
-          sideFaceEl.style.zIndex = '2';
+          if (cache.sideVis[key] !== 'visible') {
+            cache.sideVis[key] = 'visible';
+            sideFaceEl.style.visibility = 'visible';
+          }
           sideFaceEl.style.transform = `scaleX(${sxFace.toFixed(3)})`;
-          frontFaceEl.style.visibility = 'hidden';
-          frontFaceEl.style.opacity = '0';
-          frontFaceEl.style.zIndex = '1';
+          if (cache.frontVis[key] !== 'hidden') {
+            cache.frontVis[key] = 'hidden';
+            frontFaceEl.style.visibility = 'hidden';
+          }
         } else {
           const halfT = (p - 0.5) / 0.5;
           const deg = -(1 - halfT) * 90 + bendYawDeg;
           const sxFace = 0.88 + 0.12 * halfT;
           innerEl.style.transform = `rotateY(${deg.toFixed(2)}deg)`;
-          sideFaceEl.style.visibility = 'hidden';
-          sideFaceEl.style.opacity = '0';
-          sideFaceEl.style.zIndex = '1';
-          frontFaceEl.style.visibility = 'visible';
-          frontFaceEl.style.opacity = '1';
-          frontFaceEl.style.zIndex = '2';
+          if (cache.sideVis[key] !== 'hidden') {
+            cache.sideVis[key] = 'hidden';
+            sideFaceEl.style.visibility = 'hidden';
+          }
+          if (cache.frontVis[key] !== 'visible') {
+            cache.frontVis[key] = 'visible';
+            frontFaceEl.style.visibility = 'visible';
+          }
           frontFaceEl.style.transform = `scaleX(${sxFace.toFixed(3)})`;
         }
       }
     }
 
-    // Update fixed steel rod width to hug the hanging garment group cleanly (with end margins)
+    // Update fixed steel rod width only when geometry changes (avoids 60fps forced reflow on mobile)
+    const cache = styleCacheRef.current;
     if (rodRef.current && count > 0) {
       const rodLeft = Math.max(12, minGarmentEdgeX - 36);
       const rodRight = Math.min(W - 12, maxGarmentEdgeX + 36);
-      rodRef.current.style.left = `${rodLeft.toFixed(1)}px`;
-      rodRef.current.style.width = `${Math.max(120, rodRight - rodLeft).toFixed(1)}px`;
+      const nextRodLeft = `${Math.round(rodLeft)}px`;
+      const nextRodWidth = `${Math.round(Math.max(120, rodRight - rodLeft))}px`;
+      if (cache.rodLeft !== nextRodLeft) {
+        cache.rodLeft = nextRodLeft;
+        rodRef.current.style.left = nextRodLeft;
+      }
+      if (cache.rodWidth !== nextRodWidth) {
+        cache.rodWidth = nextRodWidth;
+        rodRef.current.style.width = nextRodWidth;
+      }
     }
 
-    // Update soft left-cast studio shadow beneath the tightly packed row (matches reference image)
+    // Update soft studio shadow only when geometry changes
     if (stackShadowRef.current && count > 0) {
       const shLeft = Math.max(0, minGarmentEdgeX - 30);
       const shWidth = Math.max(80, maxGarmentEdgeX - minGarmentEdgeX + 46);
-      stackShadowRef.current.style.left = `${shLeft.toFixed(1)}px`;
-      stackShadowRef.current.style.width = `${shWidth.toFixed(1)}px`;
+      const nextShLeft = `${Math.round(shLeft)}px`;
+      const nextShWidth = `${Math.round(shWidth)}px`;
+      if (cache.shLeft !== nextShLeft) {
+        cache.shLeft = nextShLeft;
+        stackShadowRef.current.style.left = nextShLeft;
+      }
+      if (cache.shWidth !== nextShWidth) {
+        cache.shWidth = nextShWidth;
+        stackShadowRef.current.style.width = nextShWidth;
+      }
     }
 
     renderedCentersRef.current = {
@@ -999,7 +1081,7 @@ export function CollectionShowcase({
       p.lastTime = now;
 
       const keepTurning = renderFrame(now, dt);
-      const keepSwaying = !reduced && activeTier !== 'mobile' && inViewRef.current && !document.hidden;
+      const keepSwaying = activeTier !== 'mobile' && !reduced && inViewRef.current && !document.hidden;
       if (keepTurning || keepSwaying) {
         p.rafId = window.requestAnimationFrame(tick);
       } else {
@@ -1046,7 +1128,7 @@ export function CollectionShowcase({
         physRef.current.rafId = null;
       }
     };
-  }, [prefersReducedMotion, wakeRaf, loading, total]);
+  }, [prefersReducedMotion, wakeRaf]);
 
   const setItemTurnTarget = useCallback(
     (slotKey: string, nextTargetP: number) => {
@@ -1112,11 +1194,50 @@ export function CollectionShowcase({
     return () => window.removeEventListener('resize', measure);
   }, [loading, total]);
 
-  // Repaint cleanly on geometry/state/data changes
+  // Keep selectedIndex clamped and reset style caches whenever the lineup or image URLs change
+  const slotSignature = useMemo(
+    () => wheelSlots.map((s) => `${s.slotKey}|${s.dress.sideImage}|${s.dress.frontImage}`).join(';'),
+    [wheelSlots]
+  );
+
+  useEffect(() => {
+    if (total === 0) return;
+    if (selectedIndex >= total) {
+      setSelectedIndex(Math.max(0, total - 1));
+    }
+  }, [total, selectedIndex]);
+
+  useEffect(() => {
+    styleCacheRef.current = {
+      rodLeft: '',
+      rodWidth: '',
+      shLeft: '',
+      shWidth: '',
+      zIndex: {},
+      sideVis: {},
+      frontVis: {},
+      opacity: {},
+      filter: {},
+    };
+    const activeKeys = new Set(wheelSlots.map((s) => s.slotKey));
+    if (activeHoveredSlotRef.current && !activeKeys.has(activeHoveredSlotRef.current)) {
+      activeHoveredSlotRef.current = null;
+      setHoveredDressIdx(null);
+    }
+    if (touchActiveKeyRef.current && !activeKeys.has(touchActiveKeyRef.current)) {
+      touchActiveKeyRef.current = null;
+      setTouchActiveKey(null);
+    }
+    if (total > 0 && stageWidth > 0) {
+      renderFrame(performance.now());
+    }
+  }, [slotSignature, wheelSlots, total, stageWidth, renderFrame]);
+
+  // Repaint cleanly on geometry/state changes
   useEffect(() => {
     if (total === 0 || stageWidth <= 0) return;
     renderFrame(performance.now());
-  }, [total, stageWidth, rackLayout, renderFrame, removedFromHanger, buyAnimPhase, wheelSlots]);
+  }, [total, stageWidth, rackLayout, renderFrame, removedFromHanger, buyAnimPhase]);
 
   // Open a specific garment in place (closes any previously opened garment, NO rack movement)
   const focusDressInPlace = useCallback(
@@ -1126,6 +1247,7 @@ export function CollectionShowcase({
       const targetSlot = wheelSlots[clampedIdx];
       if (!targetSlot) return;
 
+      forceRackSettle();
       setHasInteracted(true);
       setSelectedIndex(clampedIdx);
       centerIdxRef.current = clampedIdx;
@@ -1144,7 +1266,7 @@ export function CollectionShowcase({
       }
       wakeRaf();
     },
-    [buyAnimPhase, total, wheelSlots, supportsHover, setItemTurnTarget, wakeRaf]
+    [buyAnimPhase, total, wheelSlots, supportsHover, setItemTurnTarget, wakeRaf, forceRackSettle]
   );
 
   const goToDressIndex = useCallback(
@@ -1279,7 +1401,6 @@ export function CollectionShowcase({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    lastPointerTypeRef.current = e.pointerType || 'mouse';
     if (buyAnimPhase !== 'idle' || total === 0) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
@@ -1305,7 +1426,6 @@ export function CollectionShowcase({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    lastPointerTypeRef.current = e.pointerType || 'mouse';
     const drag = dragRef.current;
     const now = performance.now();
 
@@ -1369,7 +1489,7 @@ export function CollectionShowcase({
     }
 
     // Desktop passive hover (no drag): pixel-accurate hit-testing parts neighbors cleanly with zero overlap
-    if (e.pointerType !== 'mouse' || buyAnimPhase !== 'idle') return;
+    if (!supportsHover || e.pointerType !== 'mouse' || buyAnimPhase !== 'idle') return;
     const hitIdx = hitTestRenderedSlot(e.clientX, true);
     const hitSlot = hitIdx >= 0 ? wheelSlots[hitIdx] : null;
     const prevKey = activeHoveredSlotRef.current;
@@ -1482,10 +1602,8 @@ export function CollectionShowcase({
     }
     setHasInteracted(true);
 
-    // Mobile / touch: first tap opens front view (parts neighbors, closes previous); second tap opens details drawer
-    const isTouchInteraction = lastPointerTypeRef.current !== 'mouse' || !supportsHover;
-    const isMouseOpenedOnHover = lastPointerTypeRef.current === 'mouse' && activeHoveredSlotRef.current === slotKey;
-    if (isTouchInteraction && !isMouseOpenedOnHover && touchActiveKey !== slotKey) {
+    // Mobile: first tap opens front view (parts neighbors, closes previous); second tap opens details drawer
+    if (!supportsHover && touchActiveKey !== slotKey) {
       if (touchActiveKey) setItemTurnTarget(touchActiveKey, 0);
       touchActiveKeyRef.current = slotKey;
       setTouchActiveKey(slotKey);
@@ -1497,19 +1615,59 @@ export function CollectionShowcase({
 
     setSelectedIndex(dressIdx);
     setSelectedSize('');
+    setSelectedColor('');
+    setExtraSelections({});
     setSizePrompt(false);
     setDetailsOpen(true);
   };
 
   const activeDress = useMemo(() => dresses[selectedIndex] || dresses[0] || null, [dresses, selectedIndex]);
+  const activeDressOptions = useMemo(
+    () =>
+      activeDress
+        ? resolveShowcaseOptions({
+            sizes: activeDress.sizes,
+            colors: activeDress.colors,
+            options: activeDress.options,
+            productType: activeDress.productType,
+            name: activeDress.name,
+            fabric: activeDress.fabric,
+          })
+        : { sizes: [], colors: [], extraOptions: [], isFootwearSizing: false },
+    [activeDress]
+  );
+
+  // Never auto-select size, colour, or extra options — customer must choose explicitly
+  useEffect(() => {
+    if (!activeDress) return;
+    setSelectedSize('');
+    setSelectedColor('');
+    setExtraSelections({});
+    setSizePrompt(false);
+  }, [activeDress?.id]);
 
   // WhatsApp & Cart helpers
   const whatsappNumber =
     (settings?.whatsapp_number || '923709317114').replace(/[^0-9]/g, '') || '923709317114';
 
-  const buildWhatsappUrl = (dress: ShowcaseDress, sizeLabel: string) => {
+  const buildWhatsappUrl = (
+    dress: ShowcaseDress,
+    sizeLabel: string,
+    colorLabel = '',
+    extras: Record<string, string> = {}
+  ) => {
     const activePrice = dress.salePrice ?? dress.price;
-    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${dress.name}" (Size: ${sizeLabel}) — ${formatMoney(activePrice, currency)}.`;
+    const opts = resolveShowcaseOptions({
+      sizes: dress.sizes,
+      colors: dress.colors,
+      options: dress.options,
+      productType: dress.productType,
+      name: dress.name,
+      fabric: dress.fabric,
+    });
+    const summary = buildVariantSummary(sizeLabel, colorLabel, extras, opts.isFootwearSizing);
+    const detailPart = summary !== 'Standard' ? ` (${summary})` : '';
+    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${dress.name}"${detailPart} — ${formatMoney(activePrice, currency)}.`;
     return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(msg)}`;
   };
 
@@ -1524,10 +1682,21 @@ export function CollectionShowcase({
   };
 
   const commitDressToCart = useCallback(
-    async (dress: ShowcaseDress, sizeLabel: string) => {
+    async (
+      dress: ShowcaseDress,
+      sizeLabel: string,
+      colorLabel = '',
+      extras: Record<string, string> = {}
+    ) => {
       try {
+        // Prefer real linked variant data straight from /api/showcase
+        const directVariant =
+          dress.productId && Array.isArray(dress.variants) && dress.variants.length > 0
+            ? findMatchingVariant(dress.variants, sizeLabel, colorLabel, extras)
+            : undefined;
+
         let storeProducts = catalogCacheRef.current;
-        if (!storeProducts && !previewMode) {
+        if (!directVariant && !storeProducts && !previewMode) {
           const res = await fetch('/api/collections/all?limit=48');
           if (res.ok) {
             const data = await res.json();
@@ -1543,18 +1712,57 @@ export function CollectionShowcase({
           storeProducts?.find((p) => p.title.toLowerCase() === dress.name.toLowerCase()) ||
           null;
 
+        const opts = resolveShowcaseOptions({
+          sizes: dress.sizes,
+          colors: dress.colors,
+          options: dress.options,
+          productType: dress.productType,
+          name: dress.name,
+          fabric: dress.fabric,
+        });
+
+        if (directVariant && dress.productId) {
+          const activePrice = dress.salePrice ?? dress.price;
+          const realProduct: Product = matchedProduct || {
+            id: Number(dress.productId),
+            title: dress.name,
+            slug: dress.id,
+            description: dress.description,
+            vendor: 'Outfits By KD',
+            product_type: dress.productType || 'Showcase',
+            tags: ['showcase'],
+            status: 'active',
+            is_featured: 1,
+            is_new: 0,
+            fabric: dress.fabric || '',
+            colors: opts.colors,
+            back_image: dress.backImage,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            images: [{ id: Number(dress.productId), product_id: Number(dress.productId), url: dress.frontImage, alt_text: dress.name, position: 0 }],
+            options: dress.options || [],
+            variants: dress.variants || [],
+          };
+          const chosenVariant = {
+            ...directVariant,
+            price: Number(directVariant.price || activePrice),
+            option1: sizeLabel || directVariant.option1,
+            option2: colorLabel || directVariant.option2,
+          };
+          await addToCart(realProduct, chosenVariant, 1, false);
+          return;
+        }
+
         if (matchedProduct && matchedProduct.variants.length > 0) {
           const matchedVariant =
-            matchedProduct.variants.find(
-              (v) =>
-                (v.option1 && v.option1.toLowerCase() === sizeLabel.toLowerCase()) ||
-                (v.option2 && v.option2.toLowerCase() === sizeLabel.toLowerCase())
-            ) || matchedProduct.variants[0];
+            findMatchingVariant(matchedProduct.variants, sizeLabel, colorLabel, extras) ||
+            matchedProduct.variants[0];
           await addToCart(matchedProduct, matchedVariant, 1, false);
           return;
         }
 
-        const syntheticId = -hashDressKey(`${dress.id}-${sizeLabel}`);
+        const summary = buildVariantSummary(sizeLabel, colorLabel, extras, opts.isFootwearSizing);
+        const syntheticId = -hashDressKey(`${dress.id}-${summary}`);
         const activePrice = dress.salePrice ?? dress.price;
         const syntheticProduct: Product = {
           id: syntheticId,
@@ -1562,17 +1770,18 @@ export function CollectionShowcase({
           slug: dress.id,
           description: dress.description,
           vendor: 'Outfits By KD',
-          product_type: 'Showcase',
+          product_type: dress.productType || 'Showcase',
           tags: ['showcase'],
           status: 'active',
           is_featured: 1,
           is_new: 0,
           fabric: dress.fabric || '',
+          colors: opts.colors,
           back_image: dress.backImage,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           images: [{ id: syntheticId, product_id: syntheticId, url: dress.frontImage, alt_text: dress.name, position: 0 }],
-          options: [{ id: syntheticId, product_id: syntheticId, name: 'Size', position: 0, values: dress.sizes }],
+          options: dress.options?.length ? dress.options : [{ id: syntheticId, product_id: syntheticId, name: 'Size', position: 0, values: opts.sizes }],
           variants: [],
         };
         const syntheticVariant: ProductVariant = {
@@ -1582,8 +1791,9 @@ export function CollectionShowcase({
           price: activePrice,
           compare_at_price: dress.salePrice != null && dress.salePrice < dress.price ? dress.price : null,
           stock_quantity: 12,
-          weight: 0.6,
-          option1: sizeLabel,
+          weight: opts.isFootwearSizing ? 0.9 : 0.6,
+          option1: sizeLabel || summary,
+          option2: colorLabel || null,
           allow_backorder: 1,
           track_inventory: 0,
         };
@@ -1710,24 +1920,39 @@ export function CollectionShowcase({
       const commitOnce = () => {
         if (hasCommittedCartRef.current) return;
         hasCommittedCartRef.current = true;
-        commitDressToCartRef.current(buySnapshot.dress, buySnapshot.size);
+        commitDressToCartRef.current(
+          buySnapshot.dress,
+          buySnapshot.size,
+          buySnapshot.color,
+          buySnapshot.extraSelections
+        );
       };
 
       const buildExpressItem = (): ExpressCheckoutItem => {
         const d = buySnapshot.dress;
-        const syntheticId = -hashDressKey(`${d.id}-${buySnapshot.size}`);
+        const matchedVar =
+          d.productId && Array.isArray(d.variants) && d.variants.length > 0
+            ? findMatchingVariant(d.variants, buySnapshot.size, buySnapshot.color, buySnapshot.extraSelections)
+            : undefined;
+        const hasReal = Boolean(d.productId && matchedVar && matchedVar.id > 0);
+        const productId = hasReal ? Number(d.productId) : -hashDressKey(`${d.id}-${buySnapshot.variantLabel}`);
+        const variantId = hasReal ? Number(matchedVar!.id) : productId;
         const effectivePrice =
-          d.salePrice != null && d.salePrice > 0 && d.salePrice < d.price ? Number(d.salePrice) : Number(d.price);
+          matchedVar && Number(matchedVar.price) > 0
+            ? Number(matchedVar.price)
+            : d.salePrice != null && d.salePrice > 0 && d.salePrice < d.price
+              ? Number(d.salePrice)
+              : Number(d.price);
         return {
-          product_id: syntheticId,
-          variant_id: syntheticId,
+          product_id: productId,
+          variant_id: variantId,
           title: d.name,
-          variant_title: `Size: ${buySnapshot.size}`,
-          sku: `KD-${Math.abs(syntheticId)}`,
+          variant_title: buySnapshot.variantLabel,
+          sku: (hasReal && matchedVar?.sku) || `KD-${Math.abs(variantId)}`,
           price: effectivePrice,
           quantity: 1,
           image: d.frontImage,
-          weight: 0.6,
+          weight: matchedVar?.weight || 0.6,
         };
       };
 
@@ -1763,6 +1988,17 @@ export function CollectionShowcase({
       const activeSlotKey = buySnapshot.slotKey;
       const tLeaveHanger = window.setTimeout(() => {
         setRemovedFromHanger(true);
+        const d = buySnapshot.dress;
+        const matchedVar =
+          d.productId && Array.isArray(d.variants) && d.variants.length > 0
+            ? findMatchingVariant(d.variants, buySnapshot.size, buySnapshot.color, buySnapshot.extraSelections)
+            : undefined;
+        const hasReal = Boolean(d.productId && matchedVar && matchedVar.id > 0);
+        const productId = hasReal ? Number(d.productId) : -hashDressKey(`${d.id}-${buySnapshot.variantLabel}`);
+        const variantId = hasReal ? Number(matchedVar!.id) : productId;
+        const takenKey = `dress:${d.id}`;
+        pendingTakenRef.current = { takenKey, variantId };
+        markItemTaken(takenKey, { productId, variantId, slug: d.id });
         itemEl.style.opacity = '1';
         if (activeSlotKey) {
           hangerRecoilRef.current = { slotKey: activeSlotKey, startTime: performance.now() };
@@ -1904,14 +2140,27 @@ export function CollectionShowcase({
       resetBuyState();
       isAnimatingRef.current = false;
     };
-  }, [buySnapshot, resetBuyState, wakeRaf]);
+  }, [buySnapshot, resetBuyState, wakeRaf, markItemTaken]);
+
+  const validateActiveDressSelection = useCallback(() => {
+    const ok = validateRequiredOptions({
+      hasSize: activeDressOptions.sizes.length > 0,
+      hasColor: activeDressOptions.colors.length > 0,
+      selectedSize,
+      selectedColor,
+    });
+    if (!ok) {
+      setSizePrompt(true);
+      showToast(MISSING_OPTIONS_MESSAGE, 'error');
+      return false;
+    }
+    setSizePrompt(false);
+    return true;
+  }, [activeDressOptions.sizes.length, activeDressOptions.colors.length, selectedSize, selectedColor, showToast]);
 
   const handleBuyNow = () => {
     if (!activeDress || buyAnimPhase !== 'idle' || isAnimatingRef.current) return;
-    if (!selectedSize) {
-      setSizePrompt(true);
-      return;
-    }
+    if (!validateActiveDressSelection()) return;
 
     const matchedSlot =
       wheelSlots.find((s) => s.dress.id === activeDress.id) || wheelSlots[selectedIndex] || wheelSlots[0];
@@ -1931,7 +2180,13 @@ export function CollectionShowcase({
       ? { left: cardRect.left, top: cardRect.top, width: cardRect.width, height: cardRect.height }
       : { left: window.innerWidth / 2 - cardWidth / 2, top: 160, width: cardWidth, height: cardHeight };
 
-    const waUrl = buildWhatsappUrl(activeDress, selectedSize);
+    const variantLabel = buildVariantSummary(
+      selectedSize,
+      selectedColor,
+      extraSelections,
+      activeDressOptions.isFootwearSizing
+    );
+    const waUrl = buildWhatsappUrl(activeDress, selectedSize, selectedColor, extraSelections);
 
     // Immediately close the details dashboard before the hanger/bag animation runs!
     setDetailsOpen(false);
@@ -1946,6 +2201,9 @@ export function CollectionShowcase({
       slotKey,
       dress: activeDress,
       size: selectedSize,
+      color: selectedColor,
+      extraSelections: { ...extraSelections },
+      variantLabel,
       waUrl,
       tier: viewportTier,
       startRect,
@@ -1980,6 +2238,18 @@ export function CollectionShowcase({
     );
   }
 
+  if (!previewMode && liveConfig.showDressShowcase === false) {
+    if (embedded) return null;
+    return (
+      <section className="mx-auto max-w-[1440px] px-4 md:px-[24px] py-20 text-center">
+        <h2 className="text-xl font-semibold text-[#1F2937]">Showcase Currently Hidden</h2>
+        <p className="mt-2 text-sm text-[#6B7280]">
+          This collection showcase is currently hidden by the store admin.
+        </p>
+      </section>
+    );
+  }
+
   if (loadError || total === 0) {
     if (previewMode) {
       return (
@@ -2009,6 +2279,7 @@ export function CollectionShowcase({
     <section
       ref={showcaseRootRef}
       aria-label="Collection Showcase"
+      data-reveal-cycle={rackEnterCycle}
       className={outerSectionClass}
       style={{
         backgroundColor: '#FFFFFF',
@@ -2017,19 +2288,19 @@ export function CollectionShowcase({
 
       <div className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] pt-8 md:pt-10 pb-2 text-center">
         <p className="text-[11px] font-medium uppercase tracking-[0.22em] text-[#6B7280]">
-          {eyebrow ?? liveConfig.dressEyebrow ?? DEFAULT_DRESS_EYEBROW}
+          {eyebrow !== undefined ? eyebrow : (liveConfig.dressEyebrow || DEFAULT_DRESS_EYEBROW)}
         </p>
         <h2 className="mt-1.5 text-2xl sm:text-3xl font-semibold tracking-tight text-[#1F2937]">
-          {heading ?? liveConfig.dressHeading ?? DEFAULT_DRESS_HEADING}
+          {(heading !== undefined ? heading : liveConfig.dressHeading) || DEFAULT_DRESS_HEADING}
         </h2>
         <p
           className={`mt-2 text-xs text-[#6B7280] transition-opacity duration-500 ${
             hasInteracted ? 'opacity-80' : 'opacity-100'
           }`}
         >
-          {subtitle ?? liveConfig.dressSubtitle ?? (supportsHover
+          {subtitle !== undefined ? subtitle : (liveConfig.dressSubtitle || (supportsHover
             ? DEFAULT_DRESS_SUBTITLE
-            : 'Swipe or tap to preview · Tap again for details')}
+            : 'Swipe or tap to preview · Tap again for details'))}
         </p>
       </div>
 
@@ -2050,11 +2321,11 @@ export function CollectionShowcase({
         <div
           ref={stackShadowRef}
           aria-hidden="true"
-          className="pointer-events-none absolute top-[54px] bottom-[34px] rounded-full opacity-90"
+          className="pointer-events-none absolute top-[54px] bottom-[34px] rounded-full transition-opacity duration-700"
           style={{
+            opacity: rackHasEntered ? 0.9 : 0,
             background:
-              'radial-gradient(ellipse 65% 50% at 32% 52%, rgba(0, 0, 0, 0.14) 0%, rgba(0, 0, 0, 0.06) 52%, transparent 80%)',
-            filter: 'blur(16px)',
+              'radial-gradient(ellipse 65% 50% at 32% 52%, rgba(0, 0, 0, 0.13) 0%, rgba(0, 0, 0, 0.05) 55%, transparent 82%)',
           }}
         />
 
@@ -2077,13 +2348,10 @@ export function CollectionShowcase({
         {wheelSlots.map((slot) => {
           const { slotKey, dress, dressIdx } = slot;
           const isEmptyHanger =
-            removedFromHanger && (buyingSlotKey ? buyingSlotKey === slotKey : buyingDressId === dress.id);
+            isItemTaken(`dress:${dress.id}`) ||
+            (removedFromHanger && (buyingSlotKey ? buyingSlotKey === slotKey : buyingDressId === dress.id));
+          const sideSrc = dress.sideImage || dress.frontImage;
           const frontSrc = dress.frontImage;
-          const sideSrc = isDistinctAssetUrl(dress.sideImage, frontSrc)
-            ? dress.sideImage!
-            : isDistinctAssetUrl(dress.backImage, frontSrc)
-            ? dress.backImage!
-            : dress.sideImage || frontSrc;
 
           return (
             <div
@@ -2113,89 +2381,88 @@ export function CollectionShowcase({
                   }
                 }}
                 aria-label={`${dress.name} — view outfit details`}
-                className="showcase-outer-3d pointer-events-none relative h-full w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937]/70"
+                style={
+                  !rackEntranceSettled
+                    ? {
+                        transformOrigin: `50% ${hookOffsetY}px`,
+                        animationDelay: rackHasEntered ? `${dressIdx * hangerStaggerMs}ms` : undefined,
+                      }
+                    : undefined
+                }
+                className={`showcase-outer-3d pointer-events-none relative h-full w-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937]/70 ${
+                  !rackHasEntered
+                    ? 'clothes-drop-hidden'
+                    : !rackEntranceSettled
+                      ? 'clothes-drop-active'
+                      : ''
+                }`}
               >
                 <div
-                  className={`h-full w-full ${
-                    previewMode ? '' : clothesEntered ? 'clothes-drop-active' : 'clothes-drop-hidden'
-                  }`}
-                  style={
-                    previewMode
-                      ? undefined
-                      : {
-                          transformOrigin: `50% ${hookOffsetY}px`,
-                          animationDelay: clothesEntered ? `${Math.min(dressIdx, 12) * 55}ms` : undefined,
-                        }
-                  }
+                  ref={(el) => {
+                    innerRefs.current[slotKey] = el;
+                  }}
+                  className="showcase-inner-3d relative h-full w-full"
                 >
-                  <div
-                    ref={(el) => {
-                      innerRefs.current[slotKey] = el;
-                    }}
-                    className="showcase-inner-3d relative h-full w-full"
-                  >
-                    {isEmptyHanger ? (
-                      <div className="showcase-face flex items-center justify-center pointer-events-none">
-                        <img
-                          src={EMPTY_HANGER_URL}
-                          alt="Empty wooden hanger"
-                          width={cardWidth}
-                          height={cardHeight}
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                          style={{ filter: viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW }}
-                          className="h-full w-full object-contain select-none pointer-events-none"
+                  {isEmptyHanger ? (
+                    <div className="showcase-face flex items-center justify-center pointer-events-none">
+                      <img
+                        src={EMPTY_HANGER_URL}
+                        alt="Empty wooden hanger"
+                        width={cardWidth}
+                        height={cardHeight}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        style={{ filter: viewportTier === 'mobile' ? DRESS_DROP_SHADOW_MOBILE : DRESS_DROP_SHADOW }}
+                        className="h-full w-full object-contain select-none pointer-events-none"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div
+                        ref={(el) => {
+                          sideFaceRefs.current[slotKey] = el;
+                        }}
+                        className="showcase-face flex items-center justify-center pointer-events-none"
+                      >
+                        <AutoFitGarmentFace
+                          productId={dress.id}
+                          name={dress.name}
+                          view="side"
+                          src={sideSrc}
+                          frontSrc={frontSrc}
+                          cardWidth={cardWidth}
+                          cardHeight={cardHeight}
+                          hookOffsetY={hookOffsetY}
+                          eager
+                          fetchPriority={Math.abs(dressIdx - computedInitialIdx) <= 2 ? 'high' : 'auto'}
+                          dropShadow={viewportTier === 'mobile' ? DRESS_DROP_SHADOW_MOBILE : DRESS_DROP_SHADOW}
                         />
                       </div>
-                    ) : (
-                      <>
-                        <div
-                          ref={(el) => {
-                            sideFaceRefs.current[slotKey] = el;
-                          }}
-                          style={{ visibility: 'visible', opacity: 1, zIndex: 2 }}
-                          className="showcase-face flex items-center justify-center pointer-events-none"
-                        >
-                          <AutoFitGarmentFace
-                            productId={dress.id}
-                            name={dress.name}
-                            view="side"
-                            src={sideSrc}
-                            frontSrc={frontSrc}
-                            cardWidth={cardWidth}
-                            cardHeight={cardHeight}
-                            hookOffsetY={hookOffsetY}
-                            eager={false}
-                            fetchPriority={Math.abs(dressIdx - computedInitialIdx) <= 2 ? 'high' : 'auto'}
-                            dropShadow={viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW}
-                          />
-                        </div>
-                        <div
-                          ref={(el) => {
-                            frontFaceRefs.current[slotKey] = el;
-                          }}
-                          style={{ visibility: 'hidden', opacity: 0, zIndex: 1 }}
-                          className="showcase-face flex items-center justify-center pointer-events-none"
-                        >
-                          <AutoFitGarmentFace
-                            productId={dress.id}
-                            name={dress.name}
-                            view="front"
-                            src={frontSrc}
-                            frontSrc={frontSrc}
-                            cardWidth={cardWidth}
-                            cardHeight={cardHeight}
-                            hookOffsetY={hookOffsetY}
-                            eager={false}
-                            fetchPriority={hoveredDressIdx === dressIdx || touchActiveKey === slotKey ? 'high' : 'auto'}
-                            shouldLoad
-                            dropShadow={viewportTier === 'mobile' ? MOBILE_DRESS_DROP_SHADOW : DRESS_DROP_SHADOW}
-                          />
-                        </div>
-                      </>
-                    )}
-                  </div>
+                      <div
+                        ref={(el) => {
+                          frontFaceRefs.current[slotKey] = el;
+                        }}
+                        style={{ visibility: 'hidden' }}
+                        className="showcase-face flex items-center justify-center pointer-events-none"
+                      >
+                        <AutoFitGarmentFace
+                          productId={dress.id}
+                          name={dress.name}
+                          view="front"
+                          src={frontSrc}
+                          frontSrc={frontSrc}
+                          cardWidth={cardWidth}
+                          cardHeight={cardHeight}
+                          hookOffsetY={hookOffsetY}
+                          eager
+                          fetchPriority={hoveredDressIdx === dressIdx || touchActiveKey === slotKey ? 'high' : 'auto'}
+                          shouldLoad
+                          dropShadow={viewportTier === 'mobile' ? DRESS_DROP_SHADOW_MOBILE : DRESS_DROP_SHADOW}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -2221,15 +2488,14 @@ export function CollectionShowcase({
             <div className="flex flex-wrap items-center justify-center gap-2 max-w-full" data-no-drag="true">
               {dresses.map((d, idx) => (
                 <button
-                  key={d.id}
+                  key={`${d.id}-${idx}`}
                   type="button"
                   aria-label={`View ${d.name}`}
                   onClick={() => goToDressIndex(idx)}
-                  style={{ transform: idx === selectedIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
-                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
+                  className={`h-1.5 rounded-full transition-[transform,opacity,background-color] duration-300 cursor-pointer ${
                     idx === selectedIndex
-                      ? 'bg-[#1F2937] opacity-100'
-                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
+                      ? 'w-7 bg-[#1F2937]'
+                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
                   }`}
                 />
               ))}
@@ -2245,77 +2511,174 @@ export function CollectionShowcase({
           if (buyAnimPhase === 'idle') setDetailsOpen(false);
         }}
         disableClose={buyAnimPhase !== 'idle'}
-        eyebrow="Atelier Piece Details"
+        eyebrow={activeDress?.productType ? `${activeDress.productType} Details` : 'Atelier Piece Details'}
         title={activeDress?.name || ''}
         mobileMaxHeightClass={buyAnimPhase !== 'idle' ? 'max-h-[60dvh] md:max-h-full' : 'max-h-[86dvh] md:max-h-full'}
       >
         {activeDress && (
           <>
-            {/* Front-only zoomable studio view blended seamlessly without white box */}
+            {/* Front-only zoomable studio view showing full uncropped garment with edge-to-edge zoom */}
             <ZoomableFrontImage
               src={activeDress.frontImage}
               alt={activeDress.name}
               shadowFilter={isKnownTransparentCutoutUrl(activeDress.frontImage) ? DETAILS_VIEWER_SHADOW : 'none'}
-              surfaceClassName="border-[#E2E4E8] bg-[#EFEFF2]"
+              surfaceClassName="border-0 bg-white"
               paddingClassName={
                 activeDress.id.startsWith('kd-shoe-') ||
                 isFootwearKeyword(activeDress.name) ||
                 isFootwearKeyword(activeDress.fabric) ||
                 isBagKeyword(activeDress.name)
-                  ? 'p-6 sm:p-8'
-                  : 'px-4 py-4'
+                  ? 'p-4 sm:p-6'
+                  : 'p-2 sm:p-3'
               }
               imgClassName="mix-blend-multiply"
-              containerClassName="h-[260px] sm:h-[300px] max-w-[300px]"
+              containerClassName="h-[46dvh] min-h-[300px] max-h-[480px] sm:h-[52dvh] sm:min-h-[360px] sm:max-h-[540px] max-w-full"
             />
 
-            {/* Price */}
-            <div className="flex items-baseline justify-between gap-4 border-b border-[#E8E8E8] pb-4">
-              <div className="flex items-baseline gap-3 tabular-nums">
-                <span className="text-2xl font-semibold text-[#1F2937]">
-                  {formatMoney(activeEffectivePrice, currency)}
-                </span>
-                {activeHasSale && (
-                  <span className="text-sm text-[#6B7280] line-through">
-                    {formatMoney(activeDress.price, currency)}
+            {/* Price, Ratings (directly under price) & Fabric */}
+            <div className="space-y-2 border-b border-[#E8E8E8] pb-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div className="flex items-baseline gap-3 tabular-nums">
+                  <span className="text-2xl font-semibold text-[#1F2937]">
+                    {formatMoney(activeEffectivePrice, currency)}
+                  </span>
+                  {activeHasSale && (
+                    <span className="text-sm text-[#6B7280] line-through">
+                      {formatMoney(activeDress.price, currency)}
+                    </span>
+                  )}
+                </div>
+                {activeDress.fabric && (
+                  <span className="text-[11px] uppercase tracking-[0.14em] text-[#6B7280]">
+                    {activeDress.fabric}
                   </span>
                 )}
               </div>
+              <ProductStarRating
+                productKey={`dress:${activeDress.id}`}
+                numericProductId={activeDress.productId}
+                customerId={customer?.id ?? null}
+              />
             </div>
 
-            {/* Sizes */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="uppercase tracking-[0.14em] text-[#6B7280]">
-                  Select Size {selectedSize ? `· ${selectedSize}` : ''}
-                </span>
-                {sizePrompt && <span className="text-[#DC2626] font-medium">Please select a size</span>}
+            {/* Dynamic Sizes */}
+            {activeDressOptions.sizes.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    {activeDressOptions.isFootwearSizing ? 'Select Size (EU)' : 'Select Size'}
+                    {selectedSize ? ` · ${formatShowcaseSize(selectedSize, activeDressOptions.isFootwearSizing)}` : ''}
+                  </span>
+                  {sizePrompt && !selectedSize && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeDressOptions.sizes.map((size) => {
+                    const active = selectedSize === size;
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSize(size);
+                          if (activeDressOptions.colors.length === 0 || selectedColor) setSizePrompt(false);
+                        }}
+                        className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold uppercase tracking-wider border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : sizePrompt && !selectedSize
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {activeDress.sizes.map((size) => {
-                  const active = selectedSize === size;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => {
-                        setSelectedSize(size);
-                        setSizePrompt(false);
-                      }}
-                      className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold uppercase tracking-wider border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'border-[#1F2937] bg-[#1F2937] text-white'
-                          : sizePrompt
-                          ? 'border-[#DC2626] bg-white text-[#1F2937]'
-                          : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
+            )}
+
+            {/* Dynamic Colors */}
+            {activeDressOptions.colors.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    Select Color{selectedColor ? ` · ${selectedColor}` : ''}
+                  </span>
+                  {sizePrompt && !selectedColor && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeDressOptions.colors.map((colorName) => {
+                    const active = selectedColor === colorName;
+                    const swatch = resolveColorSwatch(colorName);
+                    const light = isLightSwatch(swatch);
+                    return (
+                      <button
+                        key={colorName}
+                        type="button"
+                        onClick={() => {
+                          setSelectedColor(colorName);
+                          if (activeDressOptions.sizes.length === 0 || selectedSize) setSizePrompt(false);
+                        }}
+                        className={`min-h-[42px] rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : sizePrompt && !selectedColor
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {swatch && (
+                          <span
+                            className={`h-3.5 w-3.5 rounded-full shrink-0 border ${
+                              active ? 'border-white/70' : light ? 'border-[#9CA3AF]' : 'border-black/15'
+                            }`}
+                            style={{ backgroundColor: swatch }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{colorName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Any Extra Product Options */}
+            {activeDressOptions.extraOptions.map((opt) => {
+              const selectedVal = extraSelections[opt.name] || '';
+              return (
+                <div key={opt.name} className="space-y-2">
+                  <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
+                    Select {opt.name}{selectedVal ? ` · ${selectedVal}` : ''}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {opt.values.map((val) => {
+                      const active = selectedVal === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setExtraSelections((prev) => ({ ...prev, [opt.name]: val }))}
+                          className={`min-w-[50px] min-h-[42px] rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                              : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
 
             {/* Direct Action Buttons: compact Buy Now + Add to Cart side by side, WhatsApp underneath */}
             <div className="border-t border-[#E8E8E8] pt-4 space-y-2.5">
@@ -2333,13 +2696,18 @@ export function CollectionShowcase({
                   type="button"
                   disabled={buyAnimPhase !== 'idle'}
                   onClick={async () => {
-                    if (!selectedSize) {
-                      setSizePrompt(true);
-                      return;
-                    }
+                    if (!validateActiveDressSelection()) return;
                     const d = activeDress;
                     const chosenSize = selectedSize;
-                    await commitDressToCartRef.current(d, chosenSize);
+                    const chosenColor = selectedColor;
+                    const chosenExtras = { ...extraSelections };
+                    const summary = buildVariantSummary(
+                      chosenSize,
+                      chosenColor,
+                      chosenExtras,
+                      activeDressOptions.isFootwearSizing
+                    );
+                    await commitDressToCartRef.current(d, chosenSize, chosenColor, chosenExtras);
                     const sid = guestSessionId || `guest_${Date.now()}`;
                     const effectivePrice =
                       d.salePrice != null && d.salePrice > 0 && d.salePrice < d.price ? Number(d.salePrice) : Number(d.price);
@@ -2348,10 +2716,10 @@ export function CollectionShowcase({
                       body: JSON.stringify({
                         session_id: sid,
                         subtotal: effectivePrice,
-                        items: [{ title: d.name, variant_title: chosenSize, price: effectivePrice, quantity: 1, image: d.frontImage }],
+                        items: [{ title: d.name, variant_title: summary, price: effectivePrice, quantity: 1, image: d.frontImage }],
                       }),
                     }).catch(() => {});
-                    showToast(`${d.name} (${chosenSize}) added to cart`, 'success');
+                    showToast(`${d.name}${summary !== 'Standard' ? ` (${summary})` : ''} added to cart`, 'success');
                     setDetailsOpen(false);
                   }}
                   className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-1.5 border border-[#1F2937] bg-white px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
@@ -2361,14 +2729,17 @@ export function CollectionShowcase({
                 </button>
               </div>
 
+              {sizePrompt && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626] text-center">
+                  {MISSING_OPTIONS_MESSAGE}
+                </p>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
-                  if (!selectedSize) {
-                    setSizePrompt(true);
-                    return;
-                  }
-                  openWhatsappTab(buildWhatsappUrl(activeDress, selectedSize));
+                  if (!validateActiveDressSelection()) return;
+                  openWhatsappTab(buildWhatsappUrl(activeDress, selectedSize, selectedColor, extraSelections));
                 }}
                 className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-2 border border-[#E8E8E8] bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] hover:border-[#D1D5DB] transition-colors cursor-pointer"
               >
@@ -2376,6 +2747,13 @@ export function CollectionShowcase({
                 <span>Order on WhatsApp</span>
               </button>
             </div>
+
+            {/* Description (below action buttons) */}
+            {activeDress.description && activeDress.description.trim() && (
+              <p className="border-t border-[#E8E8E8] pt-4 text-xs leading-relaxed text-[#4B5563]">
+                {activeDress.description}
+              </p>
+            )}
           </>
         )}
       </DetailDrawerShell>
@@ -2469,12 +2847,14 @@ export function CollectionShowcase({
           {/* Flying Unfolded Garment Layer — strictly between bag back & front panels (hanger/hook clipped off) */}
           <div ref={clipPocketRef} style={{ position: 'absolute', zIndex: 2 }}>
             <div ref={animItemRef} style={{ position: 'absolute', transformOrigin: '50% 24%', opacity: 0 }}>
-              <div className="h-full w-full" style={{ filter: DRESS_DROP_SHADOW }}>
+              <div className="h-full w-full" style={{ filter: buySnapshot.tier === 'mobile' ? DRESS_DROP_SHADOW_MOBILE : DRESS_DROP_SHADOW }}>
                 <img
                   src={buySnapshot.dress.frontImage}
                   alt=""
                   width={cardWidth}
                   height={cardHeight}
+                  loading="lazy"
+                  decoding="async"
                   draggable={false}
                   style={{ clipPath: 'inset(13.15% 0 0 0)' }}
                   className="h-full w-full object-contain select-none"
@@ -2576,6 +2956,17 @@ export function CollectionShowcase({
       <ShopifyCheckoutModal
         open={Boolean(checkoutItem)}
         item={checkoutItem}
+        onOrderPlaced={() => {
+          pendingTakenRef.current = null;
+        }}
+        onCancel={() => {
+          const pending = pendingTakenRef.current;
+          pendingTakenRef.current = null;
+          if (pending) {
+            releaseItemTaken(pending.takenKey);
+            removeFromCart(pending.variantId);
+          }
+        }}
         onClose={() => setCheckoutItem(null)}
       />
     </section>

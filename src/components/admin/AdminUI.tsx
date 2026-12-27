@@ -188,7 +188,7 @@ export function AdminModal({
   children: React.ReactNode;
 }) {
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
+    if (!open || typeof window === 'undefined') return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
@@ -202,18 +202,18 @@ export function AdminModal({
   }, [open, onClose]);
 
   if (!open || typeof document === 'undefined') return null;
-
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 md:backdrop-blur-[2px] p-3 sm:p-5 overflow-hidden"
       role="dialog"
       aria-modal="true"
+      aria-label={title}
     >
-      <div className="fixed inset-0" onClick={onClose} />
+      <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
       <div
-        className={`relative z-10 w-full ${maxWidth} max-h-[90dvh] my-auto flex flex-col rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-2xl overflow-hidden admin-fade-in`}
+        className={`admin-theme-modal relative z-10 w-full ${maxWidth} max-h-[90dvh] flex flex-col rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-2xl overflow-hidden admin-fade-in`}
       >
-        <div className="shrink-0 flex items-start justify-between gap-4 border-b border-[#E8E8E8] px-5 sm:px-6 py-4">
+        <div className="shrink-0 flex items-start justify-between gap-4 border-b border-[#E8E8E8] px-5 sm:px-6 py-4 bg-white">
           <div className="min-w-0">
             <h3 className="text-base sm:text-lg font-semibold text-[#1F2937] truncate">{title}</h3>
             {subtitle && <p className="text-xs text-[#6B7280] mt-0.5">{subtitle}</p>}
@@ -227,7 +227,7 @@ export function AdminModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-6 bg-white">{children}</div>
       </div>
     </div>,
     document.body

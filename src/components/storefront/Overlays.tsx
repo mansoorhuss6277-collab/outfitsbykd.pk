@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MessageCircle, Minus, Plus, Search, ShoppingBag, Tag, Trash2, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch } from '../../utils/api';
@@ -17,6 +17,14 @@ import {
 import { DetailDrawerShell } from '../showcase/DetailDrawerShell';
 import { ZoomableFrontImage } from '../showcase/ZoomableFrontImage';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from '../showcase/ShopifyCheckoutModal';
+import {
+  BagDropAnimationOverlay,
+  getBagDropTier,
+  prefersReducedMotionNow,
+  type BagDropSnapshot,
+} from '../showcase/BagDropAnimationOverlay';
+import { ProductStarRating } from '../showcase/ProductStarRating';
+import { MISSING_OPTIONS_MESSAGE, validateRequiredOptions } from '../showcase/showcaseOptions';
 import type { Product } from '../../types/store';
 
 export function PredictiveSearchOverlay() {
@@ -58,7 +66,7 @@ export function PredictiveSearchOverlay() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 md:bg-black/30 md:backdrop-blur-[2px] flex items-start justify-center pt-16 px-4" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 bg-black/35 md:backdrop-blur-[2px] flex items-start justify-center pt-16 px-4" role="dialog" aria-modal="true">
       <div className="fixed inset-0" onClick={() => setSearchOpen(false)} />
       <div className="relative z-10 w-full max-w-2xl rounded-2xl bg-white border border-[#E8E8E8] text-[#1F2937] shadow-xl overflow-hidden">
         <form onSubmit={submitSearch} className="flex items-center gap-3 border-b border-[#E8E8E8] px-5 py-3.5">
@@ -117,7 +125,7 @@ export function PredictiveSearchOverlay() {
                         type="button"
                         onClick={() => {
                           setSearchOpen(false);
-                          navigate(`/collections/${c.slug}`);
+                          navigate(`/collection/${encodeURIComponent(c.slug)}`);
                         }}
                         className="rounded-lg px-3 py-1.5 border border-[#E8E8E8] bg-[#F7F7F8] text-xs font-medium text-[#1F2937] hover:border-[#1F2937] cursor-pointer"
                       >
@@ -138,7 +146,7 @@ export function PredictiveSearchOverlay() {
                         type="button"
                         onClick={() => {
                           setSearchOpen(false);
-                          navigate(`/products/${p.slug}`);
+                          navigate(`/product/${encodeURIComponent(p.slug)}`);
                         }}
                         className="flex items-center gap-3 rounded-xl p-2 border border-[#E8E8E8] bg-white hover:border-[#1F2937] hover:bg-[#F7F7F8] text-left cursor-pointer transition-colors"
                       >
@@ -257,7 +265,7 @@ export function CartSideDrawer() {
           </p>
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E5E7EB]">
             <div
-              className="h-full w-full origin-left rounded-full bg-[#1F2937] transition-transform duration-300"
+              className="h-full w-full rounded-full bg-[#1F2937] origin-left transition-transform duration-300"
               style={{ transform: `scaleX(${progressPct / 100})` }}
             />
           </div>
@@ -273,7 +281,7 @@ export function CartSideDrawer() {
             <Button
               onClick={() => {
                 setCartDrawerOpen(false);
-                navigate('/collections/all');
+                navigate('/shop');
               }}
             >
               {t('continueShopping')}
@@ -291,7 +299,7 @@ export function CartSideDrawer() {
                         type="button"
                         onClick={() => {
                           setCartDrawerOpen(false);
-                          navigate(`/products/${item.slug}`);
+                          navigate(`/product/${encodeURIComponent(item.slug)}`);
                         }}
                         className="text-sm font-medium text-[#1F2937] text-left hover:underline truncate cursor-pointer"
                       >
@@ -464,23 +472,29 @@ export function QuickViewModal() {
     quickViewProduct,
     setQuickViewProduct,
     addToCart,
+    removeFromCart,
+    markItemTaken,
+    releaseItemTaken,
     currency,
     navigate,
     settings,
     showToast,
     guestSessionId,
+    customer,
   } = useStore();
   const [selectedOpt1, setSelectedOpt1] = useState<string>('');
   const [selectedOpt2, setSelectedOpt2] = useState<string>('');
+  const [optionPrompt, setOptionPrompt] = useState(false);
   const [checkoutItem, setCheckoutItem] = useState<ExpressCheckoutItem | null>(null);
+  const [bagSnapshot, setBagSnapshot] = useState<BagDropSnapshot | null>(null);
+  const viewerRef = useRef<HTMLDivElement | null>(null);
+  const pendingTakenRef = useRef<{ takenKey: string; variantId: number } | null>(null);
 
   useEffect(() => {
     if (!quickViewProduct) return;
-    const variants = Array.isArray(quickViewProduct.variants) ? quickViewProduct.variants : [];
-    const options = Array.isArray(quickViewProduct.options) ? quickViewProduct.options : [];
-    const firstAvail = variants.find((v) => v.stock_quantity > 0) || variants[0];
-    setSelectedOpt1(firstAvail?.option1 || options[0]?.values?.[0] || '');
-    setSelectedOpt2(firstAvail?.option2 || options[1]?.values?.[0] || '');
+    setSelectedOpt1('');
+    setSelectedOpt2('');
+    setOptionPrompt(false);
   }, [quickViewProduct]);
 
   const activeVariant = useMemo(() => {
@@ -525,8 +539,28 @@ export function QuickViewModal() {
       )}`
     : '#';
 
+  const hasOpt1 = Boolean(opt1 && Array.isArray(opt1.values) && opt1.values.length > 0);
+  const hasOpt2 = Boolean(opt2 && Array.isArray(opt2.values) && opt2.values.length > 0);
+
+  const validateQuickViewSelection = () => {
+    const valid = validateRequiredOptions({
+      hasSize: hasOpt1,
+      hasColor: hasOpt2,
+      selectedSize: selectedOpt1,
+      selectedColor: selectedOpt2,
+    });
+    if (!valid) {
+      setOptionPrompt(true);
+      showToast(MISSING_OPTIONS_MESSAGE, 'error');
+      return false;
+    }
+    setOptionPrompt(false);
+    return true;
+  };
+
   const handleShopNow = () => {
-    if (!quickViewProduct || !activeVariant || !inStock) return;
+    if (!quickViewProduct || !activeVariant || !inStock || bagSnapshot) return;
+    if (!validateQuickViewSelection()) return;
     const nextItem: ExpressCheckoutItem = {
       product_id: quickViewProduct.id,
       variant_id: activeVariant.id,
@@ -538,12 +572,52 @@ export function QuickViewModal() {
       image: cleanImageUrl,
       weight: Number(activeVariant.weight || 0.6),
     };
+    const isCutout = isKnownTransparentCutoutUrl(cleanImageUrl);
+    const useMultiply =
+      isFootwearItem ||
+      isBagItem ||
+      quickViewProduct.image_fit === 'contain' ||
+      isWhiteStudioGarmentImageUrl(cleanImageUrl) ||
+      isCutout;
+    const pSnap = quickViewProduct;
+    const vSnap = activeVariant;
+    const cardEl = document.querySelector(`[data-product-card-id="${pSnap.id}"]`);
+    const cardRect = cardEl ? cardEl.getBoundingClientRect() : null;
+    const viewerRect = viewerRef.current?.getBoundingClientRect();
+    const rect =
+      cardRect && cardRect.width > 0 && cardRect.height > 0 && cardRect.bottom > 0 && cardRect.top < window.innerHeight
+        ? cardRect
+        : viewerRect;
+    const startRect = rect && rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : { left: window.innerWidth / 2 - 130, top: 160, width: 260, height: 300 };
+    const takenKey = `product:${pSnap.id}`;
+    markItemTaken(takenKey, { productId: pSnap.id, variantId: vSnap.id, slug: pSnap.slug });
+    pendingTakenRef.current = { takenKey, variantId: vSnap.id };
     setQuickViewProduct(null);
-    setCheckoutItem(nextItem);
+    setBagSnapshot({
+      runId: Date.now(),
+      imageUrl: cleanImageUrl,
+      startRect,
+      tier: getBagDropTier(),
+      reducedMotion: prefersReducedMotionNow(),
+      dropShadow: isCutout ? QUICKVIEW_ITEM_SHADOW : undefined,
+      imgFitClass: useMultiply ? 'object-contain' : 'object-cover object-top',
+      imgExtraClass: useMultiply ? 'mix-blend-multiply' : 'rounded-xl',
+      cardFrameClass: useMultiply ? '' : 'overflow-hidden rounded-xl bg-transparent',
+      onCommit: () => {
+        Promise.resolve(addToCart(pSnap, vSnap, 1, false)).catch(() => {});
+      },
+      onComplete: () => {
+        setBagSnapshot(null);
+        setCheckoutItem(nextItem);
+      },
+    });
   };
 
   const handleAddToCartOnly = async () => {
     if (!quickViewProduct || !activeVariant || !inStock) return;
+    if (!validateQuickViewSelection()) return;
     await addToCart(quickViewProduct, activeVariant, 1, false);
     apiFetch('/api/cart/sync', {
       method: 'POST',
@@ -579,50 +653,67 @@ export function QuickViewModal() {
       >
         {quickViewProduct && (
           <>
-            {/* Front-only zoomable studio view blended seamlessly without white box */}
-            <ZoomableFrontImage
-              src={cleanImageUrl}
-              alt={quickViewProduct.title}
-              shadowFilter={isKnownTransparentCutoutUrl(cleanImageUrl) ? QUICKVIEW_ITEM_SHADOW : 'none'}
-              surfaceClassName="border-[#E2E4E8] bg-[#EFEFF2]"
-              paddingClassName={isFootwearItem || isBagItem ? 'p-6 sm:p-8' : 'px-4 py-4'}
-              imgClassName={
-                isFootwearItem ||
-                isBagItem ||
-                quickViewProduct.image_fit === 'contain' ||
-                isWhiteStudioGarmentImageUrl(cleanImageUrl) ||
-                isKnownTransparentCutoutUrl(cleanImageUrl)
-                  ? 'mix-blend-multiply'
-                  : ''
-              }
-              containerClassName="h-[260px] sm:h-[300px] max-w-[320px]"
-            />
+            {/* Front-only zoomable studio view */}
+            <div ref={viewerRef}>
+              <ZoomableFrontImage
+                src={cleanImageUrl}
+                alt={quickViewProduct.title}
+                shadowFilter={isKnownTransparentCutoutUrl(cleanImageUrl) ? QUICKVIEW_ITEM_SHADOW : 'none'}
+                surfaceClassName="border-0 bg-white"
+                paddingClassName="p-2 sm:p-4"
+                imgClassName={
+                  isFootwearItem ||
+                  isBagItem ||
+                  quickViewProduct.image_fit === 'contain' ||
+                  isWhiteStudioGarmentImageUrl(cleanImageUrl) ||
+                  isKnownTransparentCutoutUrl(cleanImageUrl)
+                    ? 'mix-blend-multiply'
+                    : ''
+                }
+                containerClassName="h-[320px] sm:h-[380px] max-w-full"
+              />
+            </div>
 
-            {/* Price */}
-            <div className="flex items-baseline justify-between gap-4 border-b border-[#E8E8E8] pb-4">
-              <div className="flex items-baseline gap-3 tabular-nums">
-                <span className="text-2xl font-semibold text-[#1F2937]">
-                  {formatMoney(price, currency)}
-                </span>
-                {hasSale && (
-                  <span className="text-sm text-[#6B7280] line-through">
-                    {formatMoney(compareAt!, currency)}
+            {/* Price & Rating */}
+            <div className="space-y-2 border-b border-[#E8E8E8] pb-4">
+              <div className="flex items-baseline justify-between gap-4">
+                <div className="flex items-baseline gap-3 tabular-nums">
+                  <span className="text-2xl font-semibold text-[#1F2937]">
+                    {formatMoney(price, currency)}
+                  </span>
+                  {hasSale && (
+                    <span className="text-sm text-[#6B7280] line-through">
+                      {formatMoney(compareAt!, currency)}
+                    </span>
+                  )}
+                </div>
+                {!inStock && (
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#DC2626]">
+                    Sold Out
                   </span>
                 )}
               </div>
-              {!inStock && (
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#DC2626]">
-                  Sold Out
-                </span>
-              )}
+              <ProductStarRating
+                productKey={`product:${quickViewProduct.id}`}
+                numericProductId={quickViewProduct.id}
+                customerId={customer?.id ?? null}
+              />
             </div>
 
             {/* Sizes / Options */}
-            {(opt1 || opt2) && (
+            {(hasOpt1 || hasOpt2) && (
               <div className="space-y-4">
-                {opt1 && (
-                  <div className="space-y-2">
-                    <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
+                {hasOpt1 && opt1 && (
+                  <div
+                    className={`space-y-2 rounded-lg transition-colors ${
+                      optionPrompt && !selectedOpt1 ? 'border border-[#DC2626] bg-[#FEF2F2]/40 p-2.5' : ''
+                    }`}
+                  >
+                    <span
+                      className={`block text-xs uppercase tracking-[0.14em] ${
+                        optionPrompt && !selectedOpt1 ? 'text-[#DC2626] font-semibold' : 'text-[#6B7280]'
+                      }`}
+                    >
                       Select {opt1.name} {selectedOpt1 ? `· ${selectedOpt1}` : ''}
                     </span>
                     <div className="flex flex-wrap gap-2">
@@ -632,7 +723,10 @@ export function QuickViewModal() {
                           <button
                             key={val}
                             type="button"
-                            onClick={() => setSelectedOpt1(val)}
+                            onClick={() => {
+                              setSelectedOpt1(val);
+                              if (!hasOpt2 || selectedOpt2) setOptionPrompt(false);
+                            }}
                             className={`min-w-[48px] min-h-[42px] rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                               active
                                 ? 'border-[#1F2937] bg-[#1F2937] text-white'
@@ -647,9 +741,17 @@ export function QuickViewModal() {
                   </div>
                 )}
 
-                {opt2 && (
-                  <div className="space-y-2">
-                    <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
+                {hasOpt2 && opt2 && (
+                  <div
+                    className={`space-y-2 rounded-lg transition-colors ${
+                      optionPrompt && !selectedOpt2 ? 'border border-[#DC2626] bg-[#FEF2F2]/40 p-2.5' : ''
+                    }`}
+                  >
+                    <span
+                      className={`block text-xs uppercase tracking-[0.14em] ${
+                        optionPrompt && !selectedOpt2 ? 'text-[#DC2626] font-semibold' : 'text-[#6B7280]'
+                      }`}
+                    >
                       Select {opt2.name} {selectedOpt2 ? `· ${selectedOpt2}` : ''}
                     </span>
                     <div className="flex flex-wrap gap-2">
@@ -660,7 +762,10 @@ export function QuickViewModal() {
                           <button
                             key={val}
                             type="button"
-                            onClick={() => setSelectedOpt2(val)}
+                            onClick={() => {
+                              setSelectedOpt2(val);
+                              if (!hasOpt1 || selectedOpt1) setOptionPrompt(false);
+                            }}
                             className={`inline-flex items-center gap-2 min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium border transition-colors cursor-pointer ${
                               active
                                 ? 'border-[#1F2937] bg-[#F3F4F6] text-[#1F2937] font-semibold'
@@ -678,6 +783,12 @@ export function QuickViewModal() {
                     </div>
                   </div>
                 )}
+
+                {optionPrompt && (
+                  <p role="alert" className="text-xs font-medium text-[#DC2626]">
+                    {MISSING_OPTIONS_MESSAGE}
+                  </p>
+                )}
               </div>
             )}
 
@@ -686,11 +797,11 @@ export function QuickViewModal() {
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  disabled={!activeVariant || !inStock}
+                  disabled={!activeVariant || !inStock || Boolean(bagSnapshot)}
                   onClick={handleShopNow}
                   className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-white hover:bg-[#374151] hover:border-[#374151] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  {inStock ? 'Shop Now' : 'Sold Out'}
+                  {!inStock ? 'Sold Out' : bagSnapshot ? 'Packing...' : 'Shop Now'}
                 </button>
 
                 <button
@@ -708,6 +819,11 @@ export function QuickViewModal() {
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (!validateQuickViewSelection()) {
+                    e.preventDefault();
+                  }
+                }}
                 className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-2 border border-[#E8E8E8] bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] hover:border-[#D1D5DB] transition-colors"
               >
                 <MessageCircle className="h-4 w-4 text-[#15803D]" />
@@ -719,7 +835,7 @@ export function QuickViewModal() {
                 onClick={() => {
                   const targetSlug = quickViewProduct.slug;
                   setQuickViewProduct(null);
-                  navigate(`/products/${targetSlug}`);
+                  navigate(`/product/${encodeURIComponent(targetSlug)}`);
                 }}
                 className="w-full pt-1 text-center text-[11px] font-medium text-[#6B7280] hover:text-[#1F2937] underline underline-offset-4 cursor-pointer"
               >
@@ -730,10 +846,23 @@ export function QuickViewModal() {
         )}
       </DetailDrawerShell>
 
-      {/* In-Page Shopify-Style Checkout (no shopping bag animation) */}
+      <BagDropAnimationOverlay snapshot={bagSnapshot} />
+
+      {/* In-Page Shopify-Style Checkout */}
       <ShopifyCheckoutModal
         open={Boolean(checkoutItem)}
         item={checkoutItem}
+        onOrderPlaced={() => {
+          pendingTakenRef.current = null;
+        }}
+        onCancel={() => {
+          const pending = pendingTakenRef.current;
+          pendingTakenRef.current = null;
+          if (pending) {
+            releaseItemTaken(pending.takenKey);
+            removeFromCart(pending.variantId);
+          }
+        }}
         onClose={() => setCheckoutItem(null)}
       />
     </>

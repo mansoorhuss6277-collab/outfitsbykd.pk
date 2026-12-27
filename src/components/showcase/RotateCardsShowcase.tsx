@@ -6,25 +6,43 @@ import { formatMoney } from '../../utils/format';
 import type { Product, ProductVariant, ShowcaseConfig } from '../../types/store';
 import { DetailDrawerShell } from './DetailDrawerShell';
 import { ZoomableFrontImage } from './ZoomableFrontImage';
-import { ShopifyCheckoutModal, type ExpressCheckoutItem } from './ShopifyCheckoutModal';
-
-import hoodieBlackImg from '../../assets/images/hoodie_black_square_1798215738641.webp';
-import hoodieBlackSmImg from '../../assets/images/hoodie_black_square_1798215738641-sm.webp';
-import hoodieBeigeImg from '../../assets/images/hoodie_beige_square_1798215739065.webp';
-import hoodieBeigeSmImg from '../../assets/images/hoodie_beige_square_1798215739065-sm.webp';
-import hoodieMaroonImg from '../../assets/images/hoodie_maroon_square_1798215739166.webp';
-import hoodieMaroonSmImg from '../../assets/images/hoodie_maroon_square_1798215739166-sm.webp';
-import hoodieOliveImg from '../../assets/images/hoodie_olive_square_1798215739871.webp';
-import hoodieOliveSmImg from '../../assets/images/hoodie_olive_square_1798215739871-sm.webp';
-import hoodieGreyImg from '../../assets/images/hoodie_grey_square_1798215739610.webp';
-import hoodieGreySmImg from '../../assets/images/hoodie_grey_square_1798215739610-sm.webp';
+import { ProductStarRating } from './ProductStarRating';
 import { buildImageSrcSet } from '../../utils/imageOptimize';
+import { ShopifyCheckoutModal, type ExpressCheckoutItem } from './ShopifyCheckoutModal';
+import {
+  BagDropAnimationOverlay,
+  getBagDropTier,
+  prefersReducedMotionNow,
+  type BagDropSnapshot,
+} from './BagDropAnimationOverlay';
+import {
+  MISSING_OPTIONS_MESSAGE,
+  buildVariantSummary,
+  findMatchingVariant,
+  isLightSwatch,
+  resolveColorSwatch,
+  resolveShowcaseOptions,
+  validateRequiredOptions,
+} from './showcaseOptions';
+import { useFullSectionReveal } from './useFullSectionReveal';
+import {
+  fetchShowcasePayload,
+  getCachedShowcasePayload,
+  invalidateShowcaseCache,
+} from '../../utils/showcaseData';
+
+import fallbackCharcoalImg from '../../assets/images/garment_charcoal_tunic_1796932376341.webp';
+import fallbackChampagneImg from '../../assets/images/garment_champagne_silk_1796932375685.webp';
+import fallbackEspressoImg from '../../assets/images/garment_espresso_waistcoat_1796932377177.webp';
+import fallbackIvoryImg from '../../assets/images/garment_ivory_olive_kurta_1796932377024.webp';
+import fallbackCraftImg from '../../assets/images/artisanal_leather_shawl_craft_1796932377362.webp';
 
 export interface RotateCardItem {
   id: string;
+  productId?: number | null;
+  productType?: string;
   name: string;
   image: string;
-  imageSm?: string;
   price: number;
   compareAtPrice?: number | null;
   colorName: string;
@@ -32,6 +50,9 @@ export interface RotateCardItem {
   rating: number;
   reviewCount: number;
   sizes: string[];
+  colors?: string[];
+  options?: Product['options'];
+  variants?: ProductVariant[];
   description?: string;
 }
 
@@ -52,70 +73,65 @@ export const STARTER_ROTATE_CARDS: RotateCardItem[] = [
   {
     id: 'kd-rotate-black-hoodie',
     name: 'Premium Black Hoodie',
-    image: hoodieBlackImg,
-    imageSm: hoodieBlackSmImg,
+    image: fallbackCharcoalImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Black',
     colorHex: '#18181B',
-    rating: 4.9,
-    reviewCount: 2340,
+    rating: 0,
+    reviewCount: 0,
     sizes: ['S', 'M', 'L', 'XL'],
     description: 'Heavyweight brushed fleece hoodie with clean drop shoulders.',
   },
   {
     id: 'kd-rotate-maroon-hoodie',
     name: 'Premium Maroon Hoodie',
-    image: hoodieMaroonImg,
-    imageSm: hoodieMaroonSmImg,
+    image: fallbackEspressoImg,
     price: 3199,
     compareAtPrice: 4999,
     colorName: 'Maroon',
     colorHex: '#5C1E2B',
-    rating: 4.9,
-    reviewCount: 1620,
+    rating: 0,
+    reviewCount: 0,
     sizes: ['S', 'M', 'L', 'XL'],
     description: 'Deep burgundy heavyweight cotton fleece tailored for everyday drape.',
   },
   {
     id: 'kd-rotate-olive-hoodie',
     name: 'Premium Olive Hoodie',
-    image: hoodieOliveImg,
-    imageSm: hoodieOliveSmImg,
+    image: fallbackIvoryImg,
     price: 3199,
     compareAtPrice: 4999,
     colorName: 'Olive',
     colorHex: '#5E6648',
-    rating: 4.8,
-    reviewCount: 1180,
+    rating: 0,
+    reviewCount: 0,
     sizes: ['S', 'M', 'L', 'XL'],
     description: 'Muted moss green fleece crafted with a structured double hood.',
   },
   {
     id: 'kd-rotate-grey-hoodie',
     name: 'Premium Grey Hoodie',
-    image: hoodieGreyImg,
-    imageSm: hoodieGreySmImg,
+    image: fallbackCraftImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Grey',
     colorHex: '#9CA3AF',
-    rating: 4.9,
-    reviewCount: 1845,
+    rating: 0,
+    reviewCount: 0,
     sizes: ['S', 'M', 'L', 'XL'],
     description: 'Heather ash cotton fleece with a relaxed minimal silhouette.',
   },
   {
     id: 'kd-rotate-beige-hoodie',
     name: 'Premium Beige Hoodie',
-    image: hoodieBeigeImg,
-    imageSm: hoodieBeigeSmImg,
+    image: fallbackChampagneImg,
     price: 2999,
     compareAtPrice: 4999,
     colorName: 'Beige',
     colorHex: '#D2C2AA',
-    rating: 4.9,
-    reviewCount: 1990,
+    rating: 0,
+    reviewCount: 0,
     sizes: ['S', 'M', 'L', 'XL'],
     description: 'Warm sand fleece finished with tonal ribbing and soft brushed lining.',
   },
@@ -172,32 +188,28 @@ function mapApiRowToRotateCard(row: any, idx: number): RotateCardItem {
     row.salePrice !== null && row.salePrice !== undefined && Number(row.salePrice) > 0 && Number(row.salePrice) < rawPrice
       ? Number(row.salePrice)
       : null;
-  const sizesRaw = Array.isArray(row.sizes) && row.sizes.length > 0 ? row.sizes.map(String) : ['S', 'M', 'L', 'XL'];
+  const sizesRaw = Array.isArray(row.sizes) ? row.sizes.map(String).filter(Boolean) : [];
   const starterMatch = STARTER_ROTATE_CARDS[idx % STARTER_ROTATE_CARDS.length];
   return {
     id: String(row.id || `kd-rotate-${idx}`),
+    productId: row.productId ?? null,
+    productType: row.productType ? String(row.productType) : '',
     name: title,
     image: String(row.frontImage || row.image || starterMatch.image),
     price: rawSale ?? (rawPrice > 0 ? rawPrice : starterMatch.price),
     compareAtPrice: rawSale !== null ? rawPrice : rawPrice > 0 ? null : starterMatch.compareAtPrice,
     colorName: swatch.colorName,
     colorHex: swatch.colorHex,
-    rating: 4.9,
-    reviewCount: 1200 + ((idx * 317) % 1200),
+    rating: 0,
+    reviewCount: 0,
     sizes: sizesRaw,
+    colors: Array.isArray(row.colors) ? row.colors.map(String).filter(Boolean) : [],
+    options: Array.isArray(row.options) ? row.options : [],
+    variants: Array.isArray(row.variants) ? row.variants : [],
     description: String(row.description || ''),
   };
 }
 
-/**
- * Signed shortest-path circular distance in [-total/2, total/2].
- * Example for total=5, active=0:
- *   index 0 -> 0 (center front)
- *   index 1 -> +1 (right 1)
- *   index 2 -> +2 (back right)
- *   index 3 -> -2 (back left)
- *   index 4 -> -1 (left 1)
- */
 function wrappedDelta(index: number, active: number, total: number): number {
   if (total <= 1) return 0;
   let d = (index - active) % total;
@@ -234,26 +246,48 @@ export function RotateCardsShowcase({
   effectsEnabled: effectsProp,
   previewMode = false,
 }: RotateCardsShowcaseProps) {
-  const { addToCart, currency, settings, showToast, guestSessionId } = useStore();
+  const {
+    addToCart,
+    removeFromCart,
+    isItemTaken,
+    markItemTaken,
+    releaseItemTaken,
+    customer,
+    currency,
+    settings,
+    showToast,
+    guestSessionId,
+  } = useStore();
+  const pendingTakenRef = useRef<{ takenKey: string; variantId: number } | null>(null);
+  const [optionPrompt, setOptionPrompt] = useState(false);
+  const initialShared = itemsProp === undefined ? getCachedShowcasePayload() : null;
 
-  const [liveItems, setLiveItems] = useState<RotateCardItem[]>([]);
-  const [liveConfig, setLiveConfig] = useState<Partial<ShowcaseConfig>>({});
+  const [liveItems, setLiveItems] = useState<RotateCardItem[]>(() =>
+    initialShared && initialShared.rotateCards.length > 0
+      ? initialShared.rotateCards.map(mapApiRowToRotateCard)
+      : []
+  );
+  const [liveConfig, setLiveConfig] = useState<Partial<ShowcaseConfig>>(
+    () => initialShared?.config ?? {}
+  );
+  const [loaded, setLoaded] = useState<boolean>(itemsProp !== undefined || initialShared !== null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [selectedSize, setSelectedSize] = useState<string>('M');
+  const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedColor, setSelectedColor] = useState<string>('');
+  const [extraSelections, setExtraSelections] = useState<Record<string, string>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [checkoutItem, setCheckoutItem] = useState<ExpressCheckoutItem | null>(null);
+  const [bagSnapshot, setBagSnapshot] = useState<BagDropSnapshot | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [tier, setTier] = useState<ViewportTier>(() =>
     typeof window === 'undefined' ? 'desktop' : getViewportTier(window.innerWidth)
   );
-  const [hasEntered, setHasEntered] = useState<boolean>(previewMode);
-  const [entranceSettled, setEntranceSettled] = useState<boolean>(previewMode);
+  const [inView, setInView] = useState<boolean>(true);
   const [dragOffset, setDragOffset] = useState<number>(0);
-  const [shakeSeq, setShakeSeq] = useState(0);
-  const [shakeDir, setShakeDir] = useState<1 | -1>(1);
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const dragRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -270,29 +304,35 @@ export function RotateCardsShowcase({
     didDrag: false,
   });
 
-  // Load live Rotate Cards config & optional custom DB items
   useEffect(() => {
+    if (itemsProp !== undefined) {
+      setLoaded(true);
+      return;
+    }
     let cancelled = false;
-    const loadData = async () => {
+    const loadData = async (forceFresh: boolean) => {
       try {
-        const res = await fetch(`/api/showcase?_t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (cancelled || data?.degraded) return;
-        if (Array.isArray(data?.rotateCards) && data.rotateCards.length > 0) {
-          setLiveItems(data.rotateCards.map(mapApiRowToRotateCard));
-        } else if (Array.isArray(data?.rotateCards)) {
-          setLiveItems([]);
-        }
-        if (data?.config && typeof data.config === 'object') {
-          setLiveConfig(data.config);
+        const data = await fetchShowcasePayload({ forceFresh, usePrefetch: !forceFresh });
+        if (cancelled) return;
+        if (data) {
+          if (Array.isArray(data.rotateCards) && data.rotateCards.length > 0) {
+            setLiveItems(data.rotateCards.map(mapApiRowToRotateCard));
+          } else {
+            setLiveItems([]);
+          }
+          setLiveConfig(data.config || {});
         }
       } catch {
-        // Keep starter hoodie showcase items seamlessly on network issues
+        // Keep starter showcase items seamlessly on network issues
+      } finally {
+        if (!cancelled) setLoaded(true);
       }
     };
-    loadData();
-    const onUpdated = () => loadData();
+    loadData(false);
+    const onUpdated = () => {
+      invalidateShowcaseCache();
+      loadData(true);
+    };
     window.addEventListener('obkd:showcase-updated', onUpdated);
     window.addEventListener('obkd:catalog-updated', onUpdated);
     return () => {
@@ -300,13 +340,36 @@ export function RotateCardsShowcase({
       window.removeEventListener('obkd:showcase-updated', onUpdated);
       window.removeEventListener('obkd:catalog-updated', onUpdated);
     };
+  }, [itemsProp]);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    const updateTier = () => {
+      const w = el?.clientWidth || window.innerWidth;
+      if (w > 0) setTier(getViewportTier(w));
+    };
+    updateTier();
+    if (el && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateTier);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateTier, { passive: true });
+    return () => window.removeEventListener('resize', updateTier);
   }, []);
 
-  // Responsive viewport tier
+  // Pause subtle floating animation whenever the showcase is off-screen
   useEffect(() => {
-    const onResize = () => setTier(getViewportTier(window.innerWidth));
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        setInView(entries.some((e) => e.isIntersecting));
+      },
+      { rootMargin: '80px 0px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
   }, []);
 
   const cards = useMemo(() => {
@@ -321,9 +384,9 @@ export function RotateCardsShowcase({
     if (activeIndex >= total && total > 0) setActiveIndex(0);
   }, [total, activeIndex]);
 
-  const resolvedEyebrow = eyebrow ?? liveConfig.rotateEyebrow ?? DEFAULT_ROTATE_EYEBROW;
-  const resolvedHeading = heading ?? liveConfig.rotateHeading ?? DEFAULT_ROTATE_HEADING;
-  const resolvedSubtitle = subtitle ?? liveConfig.rotateSubtitle ?? DEFAULT_ROTATE_SUBTITLE;
+  const resolvedEyebrow = (eyebrow !== undefined ? eyebrow : liveConfig.rotateEyebrow) || DEFAULT_ROTATE_EYEBROW;
+  const resolvedHeading = (heading !== undefined ? heading : liveConfig.rotateHeading) || DEFAULT_ROTATE_HEADING;
+  const resolvedSubtitle = (subtitle !== undefined ? subtitle : liveConfig.rotateSubtitle) || DEFAULT_ROTATE_SUBTITLE;
   const effectsEnabled =
     effectsProp !== undefined
       ? effectsProp
@@ -332,99 +395,76 @@ export function RotateCardsShowcase({
         : true;
   const useEffects = effectsEnabled;
 
-  // Scroll fan-out animation:
-  // Observes the actual card stage (not the heading) so cards stay stacked behind the front card
-  // until the showcase is clearly visible in the viewport. Resets when scrolled completely away
-  // so layout shifts on load never swallow the animation and returning visitors always see it open!
-  useEffect(() => {
-    if (previewMode || !useEffects) {
-      setHasEntered(true);
-      setEntranceSettled(true);
-      return;
-    }
-    const el = stageRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setHasEntered(true);
-      setEntranceSettled(true);
-      return;
-    }
-
-    let settleTimer: number | undefined;
-    let rafId: number | undefined;
-    let isCurrentlyVisible = false;
-
-    const clearTimers = () => {
-      if (settleTimer) {
-        window.clearTimeout(settleTimer);
-        settleTimer = undefined;
-      }
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = undefined;
-      }
-    };
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.28) {
-            if (!isCurrentlyVisible) {
-              isCurrentlyVisible = true;
-              clearTimers();
-              rafId = window.requestAnimationFrame(() => {
-                setHasEntered(true);
-                settleTimer = window.setTimeout(() => {
-                  setEntranceSettled(true);
-                }, 760);
-              });
-            }
-          } else if (!entry.isIntersecting || entry.intersectionRatio <= 0.04) {
-            if (isCurrentlyVisible || entry.boundingClientRect.top > window.innerHeight * 0.9 || entry.boundingClientRect.bottom < 0) {
-              isCurrentlyVisible = false;
-              clearTimers();
-              setHasEntered(false);
-              setEntranceSettled(false);
-            }
-          }
-        }
-      },
-      { threshold: [0, 0.04, 0.28, 0.55], rootMargin: '0px' }
-    );
-
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      clearTimers();
-    };
-  }, [previewMode, useEffects]);
+  const {
+    hasEntered,
+    settled: entranceSettled,
+    enterCycle,
+    forceSettle,
+  } = useFullSectionReveal(sectionRef, {
+    immediate: previewMode,
+    disabled: !useEffects,
+    settleMs: 1650,
+    readyKey: `${loaded}-${total}`,
+    replay: true,
+  });
 
   const activeCard = cards[activeIndex] || cards[0];
 
+  const activeOptionSet = useMemo(
+    () =>
+      activeCard
+        ? resolveShowcaseOptions({
+            sizes: activeCard.sizes,
+            colors: activeCard.colors,
+            options: activeCard.options,
+            productType: activeCard.productType,
+            name: activeCard.name,
+          })
+        : {
+            sizes: [] as string[],
+            colors: [] as string[],
+            extraOptions: [] as Array<{ name: string; values: string[] }>,
+            isFootwearSizing: false,
+          },
+    [activeCard]
+  );
+
+  // Never auto-select size, colour, or extra options — customer must choose explicitly
   useEffect(() => {
     if (!activeCard) return;
-    if (!activeCard.sizes.includes(selectedSize)) {
-      setSelectedSize(activeCard.sizes[1] || activeCard.sizes[0] || 'M');
-    }
-  }, [activeCard, selectedSize]);
+    setSelectedSize('');
+    setSelectedColor('');
+    setExtraSelections({});
+    setOptionPrompt(false);
+  }, [activeCard?.id]);
 
-  const triggerShake = useCallback(
-    (dir: 1 | -1) => {
-      if (!useEffects) return;
-      setShakeDir(dir);
-      setShakeSeq((n) => n + 1);
-    },
-    [useEffects]
-  );
+  const matchedVariant = useMemo(() => {
+    if (!activeCard) return null;
+    return findMatchingVariant(activeCard.variants, selectedSize, selectedColor, extraSelections) || null;
+  }, [activeCard, selectedSize, selectedColor, extraSelections]);
+
+  const activeEffectivePrice = useMemo(() => {
+    if (matchedVariant && Number(matchedVariant.price) > 0) return Number(matchedVariant.price);
+    return activeCard?.price || 0;
+  }, [matchedVariant, activeCard]);
+
+  const activeComparePrice = useMemo(() => {
+    if (matchedVariant && Number(matchedVariant.compare_at_price || 0) > activeEffectivePrice) {
+      return Number(matchedVariant.compare_at_price);
+    }
+    if (activeCard?.compareAtPrice && activeCard.compareAtPrice > activeEffectivePrice) {
+      return activeCard.compareAtPrice;
+    }
+    return null;
+  }, [matchedVariant, activeCard, activeEffectivePrice]);
 
   const rotateBy = useCallback(
     (step: number) => {
       if (total <= 1) return;
-      setHasEntered(true);
-      setEntranceSettled(true);
-      triggerShake(step >= 0 ? 1 : -1);
+      forceSettle();
       setActiveIndex((prev) => (prev + step + total) % total);
     },
-    [total, triggerShake]
+    [total, forceSettle]
   );
 
   const rotateTo = useCallback(
@@ -432,13 +472,10 @@ export function RotateCardsShowcase({
       if (total <= 0) return;
       const next = ((targetIdx % total) + total) % total;
       if (next === activeIndex) return;
-      const delta = wrappedDelta(next, activeIndex, total);
-      setHasEntered(true);
-      setEntranceSettled(true);
-      triggerShake(delta >= 0 ? 1 : -1);
+      forceSettle();
       setActiveIndex(next);
     },
-    [total, activeIndex, triggerShake]
+    [total, activeIndex, forceSettle]
   );
 
   const handleCardClick = (idx: number, isFront: boolean) => {
@@ -451,16 +488,40 @@ export function RotateCardsShowcase({
     setDetailsOpen(true);
   };
 
+  const buildActiveSummary = () =>
+    buildVariantSummary(selectedSize, selectedColor, extraSelections, activeOptionSet.isFootwearSizing);
+
+  const validateCardSelection = useCallback(() => {
+    const ok = validateRequiredOptions({
+      hasSize: activeOptionSet.sizes.length > 0,
+      hasColor: activeOptionSet.colors.length > 0,
+      selectedSize,
+      selectedColor,
+    });
+    if (!ok) {
+      setOptionPrompt(true);
+      showToast(MISSING_OPTIONS_MESSAGE, 'error');
+      return false;
+    }
+    setOptionPrompt(false);
+    return true;
+  }, [activeOptionSet.sizes.length, activeOptionSet.colors.length, selectedSize, selectedColor, showToast]);
+
   const handleAddToCart = async () => {
     if (!activeCard) return;
-    const syntheticId = -hashRotateCardId(`${activeCard.id}-${selectedSize}`);
+    if (!validateCardSelection()) return;
+    const summary = buildActiveSummary();
+    const realProdId = activeCard.productId ? Number(activeCard.productId) : -hashRotateCardId(`${activeCard.id}-${summary}`);
+    const realVariantId = matchedVariant?.id ?? -hashRotateCardId(`${activeCard.id}-${summary}`);
+    const variantTitle = summary || 'Standard';
+
     const syntheticProduct: Product = {
-      id: syntheticId,
+      id: realProdId,
       title: activeCard.name,
       slug: activeCard.id,
       description: activeCard.description || 'Heavyweight brushed fleece hoodie.',
       vendor: 'Outfits By KD',
-      product_type: 'Apparel',
+      product_type: activeCard.productType || 'Apparel',
       tags: ['hoodie', 'showcase'],
       status: 'active',
       is_featured: 1,
@@ -469,20 +530,25 @@ export function RotateCardsShowcase({
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       images: activeCard.image
-        ? [{ id: syntheticId, product_id: syntheticId, url: activeCard.image, alt_text: activeCard.name, position: 0 }]
+        ? [{ id: realProdId, product_id: realProdId, url: activeCard.image, alt_text: activeCard.name, position: 0 }]
         : [],
-      options: [{ id: syntheticId, product_id: syntheticId, name: 'Size', position: 0, values: activeCard.sizes }],
-      variants: [],
+      options: activeCard.options?.length
+        ? activeCard.options
+        : activeOptionSet.sizes.length
+          ? [{ id: realProdId, product_id: realProdId, name: 'Size', position: 0, values: activeOptionSet.sizes }]
+          : [],
+      variants: activeCard.variants || [],
     };
-    const syntheticVariant: ProductVariant = {
-      id: syntheticId,
-      product_id: syntheticId,
-      sku: `KD-RC-${Math.abs(syntheticId)}`,
-      price: activeCard.price,
-      compare_at_price: activeCard.compareAtPrice ?? null,
+    const syntheticVariant: ProductVariant = matchedVariant || {
+      id: realVariantId,
+      product_id: realProdId,
+      sku: `KD-RC-${Math.abs(realVariantId)}`,
+      price: activeEffectivePrice,
+      compare_at_price: activeComparePrice,
       stock_quantity: 12,
       weight: 0.7,
-      option1: selectedSize,
+      option1: selectedSize || selectedColor || 'Standard',
+      option2: selectedSize && selectedColor ? selectedColor : null,
       allow_backorder: 1,
       track_inventory: 0,
     };
@@ -496,28 +562,105 @@ export function RotateCardsShowcase({
       method: 'POST',
       body: JSON.stringify({
         session_id: guestSessionId || `guest_${Date.now()}`,
-        subtotal: activeCard.price,
-        items: [{ title: activeCard.name, variant_title: selectedSize, price: activeCard.price, quantity: 1, image: activeCard.image }],
+        subtotal: activeEffectivePrice,
+        items: [{ title: activeCard.name, variant_title: variantTitle, price: activeEffectivePrice, quantity: 1, image: activeCard.image }],
       }),
     }).catch(() => {});
-    showToast(`${activeCard.name} (${selectedSize}) added to cart`, 'success');
+    showToast(`${activeCard.name}${summary ? ` (${summary})` : ''} added to cart`, 'success');
     setDetailsOpen(false);
   };
 
   const handleBuyNow = () => {
-    if (!activeCard) return;
-    const syntheticId = -hashRotateCardId(`${activeCard.id}-${selectedSize}`);
-    setDetailsOpen(false);
-    setCheckoutItem({
-      product_id: syntheticId,
-      variant_id: syntheticId,
+    if (!activeCard || bagSnapshot) return;
+    if (!validateCardSelection()) return;
+    const summary = buildActiveSummary();
+    const realProdId = activeCard.productId ? Number(activeCard.productId) : -hashRotateCardId(`${activeCard.id}-${summary}`);
+    const realVariantId = matchedVariant?.id ?? -hashRotateCardId(`${activeCard.id}-${summary}`);
+    const expressItem: ExpressCheckoutItem = {
+      product_id: realProdId,
+      variant_id: realVariantId,
       title: activeCard.name,
-      variant_title: `Size: ${selectedSize}`,
-      sku: `KD-RC-${Math.abs(syntheticId)}`,
-      price: activeCard.price,
+      variant_title: summary || 'Standard',
+      sku: matchedVariant?.sku || `KD-RC-${Math.abs(realVariantId)}`,
+      price: activeEffectivePrice,
       quantity: 1,
       image: activeCard.image,
-      weight: 0.7,
+      weight: matchedVariant?.weight || 0.7,
+    };
+
+    const cardEl = cardRefs.current[activeCard.id];
+    const rect = cardEl?.getBoundingClientRect();
+    const fallbackDims = CARD_DIMENSIONS_BY_TIER[tier];
+    const startRect = rect && rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : { left: window.innerWidth / 2 - fallbackDims.w / 2, top: 180, width: fallbackDims.w, height: fallbackDims.h };
+
+    const cardSnap = activeCard;
+    const effPrice = activeEffectivePrice;
+    const cmpPrice = activeComparePrice;
+    const sz = selectedSize;
+    const col = selectedColor;
+    const optSizes = activeOptionSet.sizes;
+    const mVar = matchedVariant;
+
+    const takenKey = `rotate:${cardSnap.id}`;
+    pendingTakenRef.current = { takenKey, variantId: realVariantId };
+    markItemTaken(takenKey, { productId: realProdId, variantId: realVariantId, slug: cardSnap.id });
+
+    setDetailsOpen(false);
+    setBagSnapshot({
+      runId: Date.now(),
+      imageUrl: cardSnap.image,
+      startRect,
+      tier: getBagDropTier(),
+      reducedMotion: prefersReducedMotionNow(),
+      imgFitClass: 'object-cover object-top',
+      imgExtraClass: 'rounded-[20px]',
+      cardFrameClass: 'overflow-hidden rounded-[22px] bg-transparent',
+      onCommit: () => {
+        const syntheticProduct: Product = {
+          id: realProdId,
+          title: cardSnap.name,
+          slug: cardSnap.id,
+          description: cardSnap.description || 'Heavyweight brushed fleece hoodie.',
+          vendor: 'Outfits By KD',
+          product_type: cardSnap.productType || 'Apparel',
+          tags: ['hoodie', 'showcase'],
+          status: 'active',
+          is_featured: 1,
+          is_new: 1,
+          fabric: 'Heavyweight Fleece',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          images: cardSnap.image
+            ? [{ id: realProdId, product_id: realProdId, url: cardSnap.image, alt_text: cardSnap.name, position: 0 }]
+            : [],
+          options: cardSnap.options?.length
+            ? cardSnap.options
+            : optSizes.length
+              ? [{ id: realProdId, product_id: realProdId, name: 'Size', position: 0, values: optSizes }]
+              : [],
+          variants: cardSnap.variants || [],
+        };
+        const syntheticVariant: ProductVariant = mVar || {
+          id: realVariantId,
+          product_id: realProdId,
+          sku: `KD-RC-${Math.abs(realVariantId)}`,
+          price: effPrice,
+          compare_at_price: cmpPrice,
+          stock_quantity: 12,
+          weight: 0.7,
+          option1: sz || col || 'Standard',
+          option2: sz && col ? col : null,
+          allow_backorder: 1,
+          track_inventory: 0,
+        };
+        Promise.resolve(addToCart(syntheticProduct, syntheticVariant, 1, false)).catch(() => {});
+      },
+      onComplete: () => {
+        setBagSnapshot(null);
+        setCheckoutItem(expressItem);
+      },
     });
   };
 
@@ -526,11 +669,12 @@ export function RotateCardsShowcase({
 
   const whatsappUrl = useMemo(() => {
     if (!activeCard) return '#';
-    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${activeCard.name}" (Size: ${selectedSize}) — ${formatMoney(activeCard.price, currency)}.`;
+    const summary = buildVariantSummary(selectedSize, selectedColor, extraSelections, activeOptionSet.isFootwearSizing);
+    const detailPart = summary ? ` (${summary})` : '';
+    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${activeCard.name}"${detailPart} — ${formatMoney(activeEffectivePrice, currency)}.`;
     return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(msg)}`;
-  }, [activeCard, selectedSize, currency, whatsappNumber]);
+  }, [activeCard, activeOptionSet.isFootwearSizing, selectedSize, selectedColor, extraSelections, activeEffectivePrice, currency, whatsappNumber]);
 
-  // Pointer drag / swipe handlers
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement)?.closest('[data-no-drag="true"]')) return;
     dragRef.current = {
@@ -598,17 +742,18 @@ export function RotateCardsShowcase({
   const stageHeight = tier === 'mobile' ? 310 : tier === 'tablet' ? 426 : 518;
   const offsets = SLOT_OFFSET_BY_TIER[tier];
 
+  if (!previewMode && liveConfig.showRotateShowcase === false) return null;
   if (total === 0) return null;
 
   return (
     <section
       ref={sectionRef}
       aria-label={resolvedHeading}
+      data-reveal-cycle={enterCycle}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       className="relative w-full overflow-hidden bg-transparent text-[#1F2937] pt-8 md:pt-12 pb-12 md:pb-16 select-none focus:outline-none"
     >
-      {/* Headline — matched to existing CollectionShowcase & ShoeShowcase3D rhythm */}
       <div className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] text-center mb-4 md:mb-6">
         <p className="text-[11px] font-medium uppercase tracking-[0.22em] text-[#6B7280]">
           {resolvedEyebrow}
@@ -619,205 +764,262 @@ export function RotateCardsShowcase({
         <p className="mt-1.5 text-xs text-[#6B7280]">{resolvedSubtitle}</p>
       </div>
 
-      {/* Main Showcase — Tall Portrait Rounded White-Framed Fanning Cards (EXACT Reference Geometry) */}
-      <div className="relative z-10 mx-auto w-full max-w-[1320px] px-2 sm:px-6">
-        <div
-          style={
-            useEffects && shakeSeq > 0
-              ? ({
-                  '--rc-turn-dir': shakeDir,
-                  animation: `${shakeSeq % 2 === 0 ? 'rotateStageShakeA' : 'rotateStageShakeB'} 460ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both`,
-                  willChange: 'transform',
-                } as React.CSSProperties)
-              : undefined
-          }
-        >
-        <div
-          ref={stageRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
-          style={{
-            height: `${stageHeight}px`,
-            perspective: useEffects ? '1150px' : 'none',
-            touchAction: 'pan-y',
-          }}
-          className="relative w-full flex items-center justify-center cursor-grab active:cursor-grabbing"
-        >
-          {cards.map((card, idx) => {
-            const delta = wrappedDelta(idx, activeIndex, total);
-            const absDelta = Math.abs(delta);
-            const isFront = delta === 0;
-            const isVisibleSlot = absDelta <= 2;
+      <div className="relative z-10 w-full">
+        {/* Soft edge-only white fades strictly on mobile (and Admin mobile preview) — well clear of the center card */}
+        {tier === 'mobile' && (
+          <>
+            <div
+              aria-hidden="true"
+              style={{
+                width: 'clamp(34px, 14%, 62px)',
+                background:
+                  'linear-gradient(to right, #FFFFFF 0%, rgba(255, 255, 255, 0.84) 30%, rgba(255, 255, 255, 0.28) 68%, rgba(255, 255, 255, 0) 100%)',
+              }}
+              className="pointer-events-none absolute inset-y-0 left-0 z-[60]"
+            />
+            <div
+              aria-hidden="true"
+              style={{
+                width: 'clamp(34px, 14%, 62px)',
+                background:
+                  'linear-gradient(to left, #FFFFFF 0%, rgba(255, 255, 255, 0.84) 30%, rgba(255, 255, 255, 0.28) 68%, rgba(255, 255, 255, 0) 100%)',
+              }}
+              className="pointer-events-none absolute inset-y-0 right-0 z-[60]"
+            />
+          </>
+        )}
+        <div className="relative mx-auto w-full max-w-[1320px] px-2 sm:px-6">
+          <div>
+            <div
+              ref={stageRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={finishDrag}
+              onPointerCancel={finishDrag}
+              style={{
+                height: `${stageHeight}px`,
+                perspective: useEffects ? '1150px' : 'none',
+                touchAction: 'pan-y',
+              }}
+              className="relative w-full flex items-center justify-center cursor-grab active:cursor-grabbing"
+            >
+            {cards.map((card, idx) => {
+              const delta = wrappedDelta(idx, activeIndex, total);
+              const absDelta = Math.abs(delta);
+              const isFront = delta === 0;
+              const isVisibleSlot = absDelta <= 2;
 
-            // Compute exact convex wing slot positions matching reference image:
-            // Left cards (-1, -2) tilt AWAY on their outer left edge => rotateY(-deg)
-            // Right cards (+1, +2) tilt AWAY on their outer right edge => rotateY(+deg)
-            let targetX = 0;
-            let targetY = 0;
-            let targetScale = 1;
-            let targetRotateY = 0;
-            let targetOpacity = 1;
-            let zIndex = 50;
+              let targetX = 0;
+              let targetY = 0;
+              let targetScale = 1;
+              let targetRotateY = 0;
+              let targetOpacity = 1;
+              let zIndex = 50;
 
-            if (delta === -1) {
-              targetX = -offsets.inner;
-              targetY = tier === 'mobile' ? 4 : 6;
-              targetScale = tier === 'mobile' ? 0.8 : 0.81;
-              targetRotateY = useEffects ? -26 : 0;
-              targetOpacity = 1;
-              zIndex = 36;
-            } else if (delta === 1) {
-              targetX = offsets.inner;
-              targetY = tier === 'mobile' ? 4 : 6;
-              targetScale = tier === 'mobile' ? 0.8 : 0.81;
-              targetRotateY = useEffects ? 26 : 0;
-              targetOpacity = 1;
-              zIndex = 36;
-            } else if (delta === -2) {
-              targetX = -offsets.outer;
-              targetY = tier === 'mobile' ? 8 : 12;
-              targetScale = tier === 'mobile' ? 0.62 : 0.64;
-              targetRotateY = useEffects ? -34 : 0;
-              targetOpacity = tier === 'mobile' ? 0.72 : 0.92;
-              zIndex = 20;
-            } else if (delta === 2) {
-              targetX = offsets.outer;
-              targetY = tier === 'mobile' ? 8 : 12;
-              targetScale = tier === 'mobile' ? 0.62 : 0.64;
-              targetRotateY = useEffects ? 34 : 0;
-              targetOpacity = tier === 'mobile' ? 0.72 : 0.92;
-              zIndex = 20;
-            } else if (!isFront) {
-              targetX = delta > 0 ? offsets.outer + 60 : -(offsets.outer + 60);
-              targetY = 16;
-              targetScale = 0.52;
-              targetRotateY = useEffects ? (delta > 0 ? 40 : -40) : 0;
-              targetOpacity = 0;
-              zIndex = 10;
-            }
+              if (delta === -1) {
+                targetX = -offsets.inner;
+                targetY = tier === 'mobile' ? 4 : 6;
+                targetScale = tier === 'mobile' ? 0.8 : 0.81;
+                targetRotateY = useEffects ? -26 : 0;
+                targetOpacity = 1;
+                zIndex = 36;
+              } else if (delta === 1) {
+                targetX = offsets.inner;
+                targetY = tier === 'mobile' ? 4 : 6;
+                targetScale = tier === 'mobile' ? 0.8 : 0.81;
+                targetRotateY = useEffects ? 26 : 0;
+                targetOpacity = 1;
+                zIndex = 36;
+              } else if (delta === -2) {
+                targetX = -offsets.outer;
+                targetY = tier === 'mobile' ? 8 : 12;
+                targetScale = tier === 'mobile' ? 0.62 : 0.64;
+                targetRotateY = useEffects ? -34 : 0;
+                targetOpacity = tier === 'mobile' ? 0.72 : 0.92;
+                zIndex = 20;
+              } else if (delta === 2) {
+                targetX = offsets.outer;
+                targetY = tier === 'mobile' ? 8 : 12;
+                targetScale = tier === 'mobile' ? 0.62 : 0.64;
+                targetRotateY = useEffects ? 34 : 0;
+                targetOpacity = tier === 'mobile' ? 0.72 : 0.92;
+                zIndex = 20;
+              } else if (!isFront) {
+                targetX = delta > 0 ? offsets.outer + 60 : -(offsets.outer + 60);
+                targetY = 16;
+                targetScale = 0.52;
+                targetRotateY = useEffects ? (delta > 0 ? 40 : -40) : 0;
+                targetOpacity = 0;
+                zIndex = 10;
+              }
 
-            // Scroll reveal: fast premium spring-shake fan-out from behind the center front card
-            const tuckedBehind = useEffects && !hasEntered && !isFront;
-            const isEntrancePhase = useEffects && hasEntered && !entranceSettled && isVisibleSlot && dragOffset === 0;
-            const tx = tuckedBehind ? 0 : targetX + dragOffset * (isFront ? 0.85 : 0.45);
-            const ty = tuckedBehind ? 4 : targetY;
-            const tz = isFront ? 0 : -absDelta * 40;
-            const tuckedScale = absDelta === 1 ? 0.84 : 0.74;
-            const tuckedOp = absDelta <= 2 ? (absDelta === 1 ? 0.96 : 0.82) : 0;
-            const scale = tuckedBehind
-              ? tuckedScale
-              : useEffects && !hasEntered && isFront
-                ? 0.92
-                : targetScale;
-            const rotateY = tuckedBehind ? 0 : targetRotateY;
-            const opacity = tuckedBehind ? tuckedOp : targetOpacity;
+              const tuckedBehind = useEffects && !hasEntered && !isFront;
+              const isEntrancePhase = useEffects && hasEntered && !entranceSettled && isVisibleSlot && dragOffset === 0;
+              const tx = tuckedBehind ? 0 : targetX + dragOffset * (isFront ? 0.85 : 0.45);
+              const ty = tuckedBehind ? 4 : targetY;
+              const tz = isFront ? 0 : -absDelta * 40;
+              const tuckedScale = absDelta === 1 ? 0.84 : 0.74;
+              const tuckedOp = absDelta <= 2 ? (absDelta === 1 ? 0.96 : 0.82) : 0;
+              const scale = tuckedBehind
+                ? tuckedScale
+                : useEffects && !hasEntered && isFront
+                  ? 0.92
+                  : targetScale;
+              const rotateY = tuckedBehind ? 0 : targetRotateY;
+              const opacity = tuckedBehind ? tuckedOp : targetOpacity;
 
-            const cardShadow = useEffects
-              ? tier === 'mobile'
+              const cardShadow = useEffects
+                ? tier === 'mobile'
+                  ? isFront
+                    ? '0 10px 22px -8px rgba(15, 23, 42, 0.16)'
+                    : '0 6px 14px -6px rgba(15, 23, 42, 0.12)'
+                  : isFront
+                    ? '0 26px 56px -14px rgba(15, 23, 42, 0.22), 0 8px 20px -8px rgba(15, 23, 42, 0.12)'
+                    : absDelta === 1
+                      ? '0 18px 36px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -6px rgba(15, 23, 42, 0.10)'
+                      : '0 12px 24px -10px rgba(15, 23, 42, 0.14)'
+                : 'none';
+
+              const entranceAnim = isEntrancePhase
                 ? isFront
-                  ? '0 10px 20px -8px rgba(15, 23, 42, 0.18)'
-                  : '0 6px 14px -8px rgba(15, 23, 42, 0.12)'
-                : isFront
-                  ? '0 26px 56px -14px rgba(15, 23, 42, 0.22), 0 8px 20px -8px rgba(15, 23, 42, 0.12)'
-                  : absDelta === 1
-                    ? '0 18px 36px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -6px rgba(15, 23, 42, 0.10)'
-                    : '0 12px 24px -10px rgba(15, 23, 42, 0.14)'
-              : 'none';
+                  ? 'rotateCardCenterPop 950ms cubic-bezier(0.22, 1, 0.36, 1) both'
+                  : `rotateCardFanOut ${absDelta === 2 ? 1350 : 1150}ms cubic-bezier(0.22, 1, 0.36, 1) ${absDelta === 2 ? 180 : 80}ms both`
+                : 'none';
 
-            const entranceAnim = isEntrancePhase
-              ? isFront
-                ? 'rotateCardCenterPop 460ms cubic-bezier(0.22, 1, 0.36, 1) both'
-                : `rotateCardFanOut ${absDelta === 2 ? 600 : 540}ms cubic-bezier(0.22, 1, 0.36, 1) ${absDelta === 2 ? 65 : 0}ms both`
-              : 'none';
+              const transitionValue =
+                dragOffset !== 0 || isEntrancePhase
+                  ? 'none'
+                  : useEffects
+                    ? 'transform 640ms cubic-bezier(0.22, 1, 0.36, 1), opacity 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+                    : 'transform 260ms ease-out, opacity 220ms ease-out';
 
-            const transitionValue =
-              dragOffset !== 0 || isEntrancePhase
-                ? 'none'
-                : useEffects
-                  ? 'transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 360ms cubic-bezier(0.22, 1, 0.36, 1)'
-                  : 'transform 220ms ease-out, opacity 200ms ease-out';
+              const imgFailed = failedImages[card.id] || !card.image;
 
-            const imgFailed = failedImages[card.id] || !card.image;
+              const cardStyle: React.CSSProperties & Record<string, string | number> = {
+                width: `${cardDims.w}px`,
+                height: `${cardDims.h}px`,
+                borderRadius: `${cardDims.radius}px`,
+                borderWidth: `${cardDims.border}px`,
+                zIndex,
+                opacity: isVisibleSlot ? opacity : 0,
+                transform: useEffects
+                  ? `translate3d(${tx}px, ${ty}px, ${tz}px) rotateY(${rotateY}deg) scale(${scale})`
+                  : `translate3d(${tx}px, 0, 0) scale(${scale})`,
+                boxShadow: cardShadow,
+                transition: transitionValue,
+                animation: entranceAnim,
+                willChange: 'transform, opacity',
+                pointerEvents: isVisibleSlot ? 'auto' : 'none',
+                backfaceVisibility: 'hidden',
+                '--rc-tx': `${targetX}px`,
+                '--rc-ty': `${targetY}px`,
+                '--rc-tz': `${tz}px`,
+                '--rc-ry': `${targetRotateY}deg`,
+                '--rc-scale': targetScale,
+                '--rc-scale-start': tuckedScale,
+                '--rc-op': targetOpacity,
+                '--rc-op-start': tuckedOp,
+                '--rc-dir': delta >= 0 ? 1 : -1,
+              };
 
-            const cardStyle: React.CSSProperties & Record<string, string | number> = {
-              width: `${cardDims.w}px`,
-              height: `${cardDims.h}px`,
-              borderRadius: `${cardDims.radius}px`,
-              borderWidth: `${cardDims.border}px`,
-              zIndex,
-              opacity: isVisibleSlot ? opacity : 0,
-              transform: useEffects
-                ? `translate3d(${tx}px, ${ty}px, ${tz}px) rotateY(${rotateY}deg) scale(${scale})`
-                : `translate3d(${tx}px, 0, 0) scale(${scale})`,
-              boxShadow: cardShadow,
-              transition: transitionValue,
-              animation: entranceAnim,
-              willChange: dragOffset !== 0 || isEntrancePhase ? 'transform, opacity' : 'auto',
-              pointerEvents: isVisibleSlot ? 'auto' : 'none',
-              backfaceVisibility: 'hidden',
-              '--rc-tx': `${targetX}px`,
-              '--rc-ty': `${targetY}px`,
-              '--rc-tz': `${tz}px`,
-              '--rc-ry': `${targetRotateY}deg`,
-              '--rc-scale': targetScale,
-              '--rc-scale-start': tuckedScale,
-              '--rc-op': targetOpacity,
-              '--rc-op-start': tuckedOp,
-              '--rc-dir': delta >= 0 ? 1 : -1,
-            };
+              const enableSway = useEffects && entranceSettled && isVisibleSlot && dragOffset === 0;
+              const swayDuration = isFront ? 5.2 : absDelta === 1 ? 5.8 : 6.4;
+              const swayDelay = -((idx * 1.15) % 5.2);
 
-            return (
-              <button
-                key={card.id}
-                type="button"
-                aria-label={isFront ? `Open details for ${card.name}` : `Rotate ${card.name} to front`}
-                aria-pressed={isFront}
-                onClick={() => handleCardClick(idx, isFront)}
-                style={cardStyle}
-                className={`absolute overflow-hidden border-solid bg-[#F6F6F4] p-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] focus-visible:ring-offset-2 ${
-                  useEffects ? 'border-white' : 'border-[#E5E7EB]'
-                }`}
-              >
-                {imgFailed ? (
-                  <span
-                    className="block h-full w-full"
-                    style={{ backgroundColor: card.colorHex }}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <img
-                    src={card.image}
-                    srcSet={card.imageSm ? `${card.imageSm} 400w, ${card.image} 640w` : buildImageSrcSet(card.image)}
-                    sizes="(max-width: 639px) 184px, (max-width: 1023px) 248px, 306px"
-                    width={cardDims.w}
-                    height={cardDims.h}
-                    alt={card.name}
-                    draggable={false}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    onError={() => setFailedImages((prev) => ({ ...prev, [card.id]: true }))}
-                    className="h-full w-full object-cover object-top select-none pointer-events-none"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
+              const isTaken = isItemTaken(`rotate:${card.id}`);
+
+              return (
+                <div
+                  key={card.id}
+                  aria-hidden={isTaken || undefined}
+                  style={{
+                    ...cardStyle,
+                    borderWidth: 0,
+                    background: 'transparent',
+                    boxShadow: 'none',
+                    overflow: 'visible',
+                  }}
+                  className="absolute pointer-events-none"
+                >
+                  <div
+                    style={
+                      enableSway && !isTaken
+                        ? {
+                            animation: `rotateCardGentleSway ${swayDuration}s ease-in-out ${swayDelay.toFixed(2)}s infinite`,
+                            animationPlayState: inView ? 'running' : 'paused',
+                            willChange: 'transform',
+                          }
+                        : undefined
+                    }
+                    className={`h-full w-full ${enableSway && !isTaken ? 'rotate-card-gentle-sway' : ''}`}
+                  >
+                    <button
+                      ref={(el) => {
+                        cardRefs.current[card.id] = el;
+                      }}
+                      type="button"
+                      disabled={isTaken}
+                      aria-label={isFront ? `Open details for ${card.name}` : `Rotate ${card.name} to front`}
+                      aria-pressed={isFront}
+                      onClick={() => {
+                        if (!isTaken) handleCardClick(idx, isFront);
+                      }}
+                      style={{
+                        borderRadius: `${cardDims.radius}px`,
+                        borderWidth: 0,
+                        pointerEvents: isVisibleSlot && !isTaken ? 'auto' : 'none',
+                      }}
+                      className={`h-full w-full overflow-hidden bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F2937] focus-visible:ring-offset-2 ${
+                        isTaken ? 'opacity-0 invisible pointer-events-none' : 'cursor-pointer'
+                      }`}
+                    >
+                      {imgFailed ? (
+                        <span
+                          className="block h-full w-full"
+                          style={{ backgroundColor: card.colorHex }}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <img
+                          src={card.image}
+                          srcSet={buildImageSrcSet(card.image)}
+                          sizes="(max-width: 639px) 184px, (max-width: 1023px) 248px, 306px"
+                          alt={card.name}
+                          width={cardDims.w}
+                          height={cardDims.h}
+                          draggable={false}
+                          loading={isVisibleSlot ? 'eager' : 'lazy'}
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() => setFailedImages((prev) => ({ ...prev, [card.id]: true }))}
+                          className="h-full w-full object-cover object-top select-none pointer-events-none"
+                        />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Active Price + Counting Dots — exact same minimal style as Footwear Showcase */}
       {activeCard && (
         <div className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] mt-6 sm:mt-8 flex flex-col items-center gap-4">
-          <p className="text-lg sm:text-xl font-semibold tabular-nums text-[#1F2937]">
-            {formatMoney(activeCard.price, currency)}
-          </p>
+          <div className="inline-flex items-baseline gap-2.5 tabular-nums">
+            <p className="text-lg sm:text-xl font-semibold text-[#1F2937]">
+              {formatMoney(activeEffectivePrice, currency)}
+            </p>
+            {activeComparePrice && (
+              <span className="text-xs sm:text-sm text-[#6B7280] line-through">
+                {formatMoney(activeComparePrice, currency)}
+              </span>
+            )}
+          </div>
 
           {total > 1 && (
-            <div className="flex items-center justify-center gap-2" role="tablist" aria-label="Choose featured hoodie">
+            <div className="flex items-center justify-center gap-2" role="tablist" aria-label="Choose featured item">
               {cards.map((c, idx) => (
                 <button
                   key={c.id}
@@ -826,11 +1028,10 @@ export function RotateCardsShowcase({
                   aria-selected={idx === activeIndex}
                   aria-label={`Show ${c.name}`}
                   onClick={() => rotateTo(idx)}
-                  style={{ transform: idx === activeIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
-                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
+                  className={`h-1.5 rounded-full transition-[transform,opacity,background-color] duration-300 cursor-pointer ${
                     idx === activeIndex
-                      ? 'bg-[#1F2937] opacity-100'
-                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
+                      ? 'w-7 bg-[#1F2937]'
+                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
                   }`}
                 />
               ))}
@@ -839,7 +1040,6 @@ export function RotateCardsShowcase({
         </div>
       )}
 
-      {/* Shared Light Slide-In Details Drawer (exact same as Shoes & Clothing showcases) */}
       <DetailDrawerShell
         open={Boolean(detailsOpen && activeCard)}
         onClose={() => setDetailsOpen(false)}
@@ -852,95 +1052,209 @@ export function RotateCardsShowcase({
               src={failedImages[activeCard.id] ? '' : activeCard.image}
               alt={activeCard.name}
               shadowFilter="none"
-              surfaceClassName="border-[#E2E4E8] bg-[#F6F6F4]"
-              paddingClassName="p-0"
-              imgClassName="object-cover object-top"
-              containerClassName="h-[260px] sm:h-[300px] max-w-[260px]"
+              surfaceClassName="border-0 bg-white"
+              paddingClassName="p-2"
+              containerClassName="h-[320px] sm:h-[380px] max-w-full"
             />
 
-            {/* Price */}
-            <div className="flex items-baseline justify-between gap-4 border-b border-[#E8E8E8] pb-4">
+            <div className="space-y-2 border-b border-[#E8E8E8] pb-4">
               <div className="inline-flex items-baseline gap-2.5 tabular-nums">
                 <span className="text-2xl font-semibold text-[#1F2937]">
-                  {formatMoney(activeCard.price, currency)}
+                  {formatMoney(activeEffectivePrice, currency)}
                 </span>
-                {activeCard.compareAtPrice && activeCard.compareAtPrice > activeCard.price && (
+                {activeComparePrice && (
                   <span className="text-sm text-[#6B7280] line-through">
-                    {formatMoney(activeCard.compareAtPrice, currency)}
+                    {formatMoney(activeComparePrice, currency)}
                   </span>
                 )}
               </div>
+              <ProductStarRating
+                productKey={`rotate:${activeCard.id}`}
+                numericProductId={activeCard.productId}
+                customerId={customer?.id ?? null}
+              />
             </div>
 
-            {activeCard.description && (
-              <p className="text-xs leading-relaxed text-[#6B7280]">{activeCard.description}</p>
+            {activeOptionSet.colors.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    Color{selectedColor ? ` · ${selectedColor}` : ''}
+                  </span>
+                  {optionPrompt && !selectedColor && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeOptionSet.colors.map((colorName) => {
+                    const active = selectedColor === colorName;
+                    const hex = resolveColorSwatch(colorName);
+                    const light = hex ? isLightSwatch(hex) : false;
+                    return (
+                      <button
+                        key={colorName}
+                        type="button"
+                        onClick={() => {
+                          setSelectedColor(colorName);
+                          if (activeOptionSet.sizes.length === 0 || selectedSize) setOptionPrompt(false);
+                        }}
+                        className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium border transition-colors inline-flex items-center gap-2 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : optionPrompt && !selectedColor
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {hex && (
+                          <span
+                            className={`h-3.5 w-3.5 rounded-full shrink-0 border ${
+                              light || active ? 'border-white/50' : 'border-black/15'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        )}
+                        <span>{colorName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
-            {/* Sizes */}
-            <div className="space-y-2">
-              <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
-                Select Size · {selectedSize}
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {activeCard.sizes.map((size) => {
-                  const active = selectedSize === size;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setSelectedSize(size)}
-                      className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold tabular-nums border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'border-[#1F2937] bg-[#1F2937] text-white'
-                          : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
+            {activeOptionSet.sizes.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    Size{selectedSize ? ` · ${selectedSize}` : ''}
+                  </span>
+                  {optionPrompt && !selectedSize && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeOptionSet.sizes.map((size) => {
+                    const active = selectedSize === size;
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSize(size);
+                          if (activeOptionSet.colors.length === 0 || selectedColor) setOptionPrompt(false);
+                        }}
+                        className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold tabular-nums border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : optionPrompt && !selectedSize
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Action Buttons: Buy Now + Add to Cart side by side, WhatsApp underneath */}
+            {activeOptionSet.extraOptions.map((opt) => (
+              <div key={opt.name} className="space-y-2">
+                <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
+                  {opt.name} · {extraSelections[opt.name] || ''}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {opt.values.map((val) => {
+                    const active = extraSelections[opt.name] === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setExtraSelections((prev) => ({ ...prev, [opt.name]: val }))}
+                        className={`min-h-[40px] rounded-lg px-3.5 py-2 text-xs font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {val}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
             <div className="border-t border-[#E8E8E8] pt-4 space-y-2.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
+                  disabled={Boolean(bagSnapshot)}
                   onClick={handleBuyNow}
-                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-white hover:bg-[#374151] hover:border-[#374151] transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-white hover:bg-[#374151] hover:border-[#374151] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Buy Now
+                  {bagSnapshot ? 'Packing...' : 'Buy Now'}
                 </button>
 
                 <button
                   type="button"
+                  disabled={Boolean(bagSnapshot)}
                   onClick={handleAddToCart}
-                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-white px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#1F2937] hover:bg-[#F7F7F8] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-white px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#1F2937] hover:bg-[#F7F7F8] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                   <span>Add to Cart</span>
                 </button>
               </div>
 
+              {optionPrompt && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626] text-center">
+                  {MISSING_OPTIONS_MESSAGE}
+                </p>
+              )}
+
               <a
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (!validateCardSelection()) {
+                    e.preventDefault();
+                  }
+                }}
                 className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-2 border border-[#E8E8E8] bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] hover:border-[#D1D5DB] transition-colors"
               >
                 <MessageCircle className="h-4 w-4 text-[#15803D]" />
                 <span>Order on WhatsApp</span>
               </a>
             </div>
+
+            {activeCard.description && (
+              <p className="border-t border-[#E8E8E8] pt-4 text-xs leading-relaxed text-[#6B7280]">
+                {activeCard.description}
+              </p>
+            )}
           </>
         )}
       </DetailDrawerShell>
 
-      {/* In-Page Shopify-Style Checkout & Billing Dashboard */}
+      <BagDropAnimationOverlay snapshot={bagSnapshot} />
+
       <ShopifyCheckoutModal
         open={Boolean(checkoutItem)}
         item={checkoutItem}
+        onOrderPlaced={() => {
+          pendingTakenRef.current = null;
+        }}
+        onCancel={() => {
+          const pending = pendingTakenRef.current;
+          pendingTakenRef.current = null;
+          if (pending) {
+            releaseItemTaken(pending.takenKey);
+            removeFromCart(pending.variantId);
+          }
+        }}
         onClose={() => setCheckoutItem(null)}
       />
     </section>

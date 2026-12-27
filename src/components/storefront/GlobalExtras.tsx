@@ -32,7 +32,7 @@ export function GlobalExtras() {
   const { settings, currency, toasts, dismissToast, showToast, routePath } = useStore();
   const normalizedPath = routePath.split('?')[0];
   const isAdminRoute = normalizedPath === '/admin' || normalizedPath.startsWith('/admin/');
-  const isMobileProductSticky = normalizedPath.startsWith('/products/');
+  const isMobileProductSticky = normalizedPath.startsWith('/product/') || normalizedPath.startsWith('/products/');
   const [showTop, setShowTop] = useState(false);
   const [cookieAccepted, setCookieAccepted] = useState<boolean>(() => getCookieFlag('obkd_cookie_ok'));
   const [popupOpen, setPopupOpen] = useState(false);
@@ -55,16 +55,16 @@ export function GlobalExtras() {
   };
 
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return;
+    if (typeof IntersectionObserver === 'undefined' || typeof document === 'undefined') return;
     const sentinel = document.createElement('div');
     sentinel.setAttribute('aria-hidden', 'true');
-    sentinel.style.cssText = 'position:absolute;top:420px;left:0;width:1px;height:1px;pointer-events:none;';
+    sentinel.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:420px;pointer-events:none;z-index:-1;';
     document.body.appendChild(sentinel);
     const io = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
-        setShowTop(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+        setShowTop(!entry.isIntersecting && entry.boundingClientRect.bottom <= 0);
       },
       { threshold: 0 }
     );
@@ -242,7 +242,7 @@ export function GlobalExtras() {
           role="dialog"
           aria-modal="true"
           aria-label="Your Recent Order"
-          className="fixed inset-0 z-[92] flex items-center justify-center bg-black/50 md:bg-black/45 md:backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[92] flex items-center justify-center bg-black/45 md:backdrop-blur-[2px] p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               markReturningOrderPopupHandled();

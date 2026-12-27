@@ -6,15 +6,39 @@ import { formatMoney } from '../../utils/format';
 import type { Product, ProductVariant, ShowcaseConfig } from '../../types/store';
 import { DetailDrawerShell } from './DetailDrawerShell';
 import { ZoomableFrontImage } from './ZoomableFrontImage';
+import { ProductStarRating } from './ProductStarRating';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from './ShopifyCheckoutModal';
+import {
+  BagDropAnimationOverlay,
+  getBagDropTier,
+  prefersReducedMotionNow,
+  type BagDropSnapshot,
+} from './BagDropAnimationOverlay';
 import { isKnownTransparentCutoutUrl } from '../ui/DesignSystem';
 import { buildImageSrcSet } from '../../utils/imageOptimize';
 import type { ShoeItem } from './shoesData';
+import {
+  MISSING_OPTIONS_MESSAGE,
+  buildVariantSummary,
+  findMatchingVariant,
+  formatShowcaseSize,
+  isLightSwatch,
+  normalizeStringList,
+  resolveColorSwatch,
+  resolveShowcaseOptions,
+  validateRequiredOptions,
+} from './showcaseOptions';
+import { useFullSectionReveal } from './useFullSectionReveal';
+import {
+  fetchShowcasePayload,
+  getCachedShowcasePayload,
+  invalidateShowcaseCache,
+} from '../../utils/showcaseData';
 
 type ViewportTier = 'mobile' | 'tablet' | 'desktop';
 
 export interface ShoeShowcase3DProps {
-  /** Array of shoe items with transparent PNG `image` URLs. When omitted, loads live curated shoes from /api/showcase. */
+  /** Array of showcase items with transparent PNG `image` URLs. When omitted, loads live items from /api/showcase. */
   shoes?: ShoeItem[];
   /** Eyebrow label above the heading. */
   eyebrow?: string;
@@ -24,12 +48,12 @@ export interface ShoeShowcase3DProps {
   subtitle?: string;
   /** CSS background value. */
   background?: string;
-  /** Show soft color-matched center glow pool under the active shoe. */
+  /** Show soft color-matched center glow pool under the active item. */
   showCenterGlow?: boolean;
   /** Render empty-state helper instead of null when inside admin preview. */
   previewMode?: boolean;
-  /** Optional callback invoked when a shoe is added to cart. */
-  onAddToCart?: (shoe: ShoeItem, size: number) => void;
+  /** Optional callback invoked when an item is added to cart. */
+  onAddToCart?: (shoe: ShoeItem, size: string | number, color?: string) => void;
   /** Optional callback invoked when clicking View Details. */
   onViewDetails?: (shoe: ShoeItem) => void;
 }
@@ -37,9 +61,9 @@ export interface ShoeShowcase3DProps {
 const DEFAULT_STUDIO_BG = '#FFFFFF';
 
 const BASE_SHOE_SIZE: Record<ViewportTier, { w: number; h: number; spacing: number }> = {
-  mobile: { w: 256, h: 186, spacing: 360 },
-  tablet: { w: 280, h: 204, spacing: 270 },
-  desktop: { w: 320, h: 232, spacing: 315 },
+  mobile: { w: 292, h: 218, spacing: 265 },
+  tablet: { w: 344, h: 256, spacing: 280 },
+  desktop: { w: 400, h: 298, spacing: 325 },
 };
 
 function getViewportTier(width: number): ViewportTier {
@@ -64,20 +88,27 @@ function wrappedDelta(index: number, position: number, total: number): number {
   return d;
 }
 
+const SHOE_DROP_SHADOW = [
+  'drop-shadow(8px 16px 20px rgba(0, 0, 0, 0.16))',
+  'drop-shadow(3px 7px 9px rgba(0, 0, 0, 0.10))',
+  'drop-shadow(1px 2px 3px rgba(0, 0, 0, 0.06))',
+].join(' ');
+const SHOE_DROP_SHADOW_MOBILE = 'drop-shadow(0 8px 12px rgba(0, 0, 0, 0.14))';
+
 const DEFAULT_SHOE_EYEBROW = 'Outfits By KD · Footwear Studio';
 const DEFAULT_SHOE_HEADING = 'Footwear Collection';
 const DEFAULT_SHOE_SUBTITLE = 'Drag, swipe or hover to inspect · Click the front pair for details';
-const SHOE_DROP_SHADOW = 'drop-shadow(0 12px 18px rgba(15, 23, 42, 0.16))';
 
 function mapApiShoeToItem(row: any): ShoeItem {
-  const sizesRaw = Array.isArray(row.sizes) ? row.sizes : ['39', '40', '41', '42', '43', '44'];
-  const numericSizes = sizesRaw
-    .map((s: any) => Number(String(s).replace(/[^\d.]/g, '')))
-    .filter((n: number) => Number.isFinite(n) && n > 0);
-  const price =
-    row.salePrice !== null && row.salePrice !== undefined && Number(row.salePrice) > 0 && Number(row.salePrice) < Number(row.price)
+  const options = Array.isArray(row.options) ? row.options : [];
+  const variants = Array.isArray(row.variants) ? row.variants : [];
+  const colors = normalizeStringList(row.colors);
+  const rawSizes = normalizeStringList(row.sizes);
+  const regularPrice = Number(row.price || 0);
+  const rawSale =
+    row.salePrice !== null && row.salePrice !== undefined && Number(row.salePrice) > 0 && Number(row.salePrice) < regularPrice
       ? Number(row.salePrice)
-      : Number(row.price || 0);
+      : null;
   const rawFinish = String(row.fabric || '').toLowerCase();
   const materialFinish: ShoeItem['materialFinish'] = rawFinish.includes('suede')
     ? 'suede'
@@ -86,14 +117,21 @@ function mapApiShoeToItem(row: any): ShoeItem {
       : 'leather';
   return {
     id: String(row.id || ''),
-    name: String(row.name || row.title || 'Footwear Pair'),
-    tagline: String(row.fabric || 'Atelier Footwear'),
+    productId: row.productId ? Number(row.productId) : null,
+    productType: String(row.productType || ''),
+    name: String(row.name || row.title || 'Showcase Item'),
+    tagline: String(row.fabric || ''),
+    fabric: String(row.fabric || ''),
     description: String(row.description || ''),
-    price,
+    price: regularPrice,
+    salePrice: rawSale,
     modelUrl: '',
     color: '#1F2937',
     image: String(row.frontImage || row.image || ''),
-    sizes: numericSizes.length > 0 ? numericSizes : [39, 40, 41, 42, 43, 44],
+    sizes: rawSizes,
+    colors,
+    options,
+    variants,
     accentColor: '#1F2937',
     materialFinish,
   };
@@ -110,10 +148,28 @@ export function ShoeShowcase3D({
   onAddToCart,
   onViewDetails,
 }: ShoeShowcase3DProps) {
-  const { addToCart, currency, settings, showToast, guestSessionId } = useStore();
-  const [liveShoes, setLiveShoes] = useState<ShoeItem[]>([]);
-  const [liveConfig, setLiveConfig] = useState<Partial<ShowcaseConfig>>({});
-  const [loaded, setLoaded] = useState<boolean>(shoesProp !== undefined);
+  const {
+    addToCart,
+    removeFromCart,
+    isItemTaken,
+    markItemTaken,
+    releaseItemTaken,
+    customer,
+    currency,
+    settings,
+    showToast,
+    guestSessionId,
+  } = useStore();
+  const pendingTakenRef = useRef<{ takenKey: string; variantId: number } | null>(null);
+  const [optionPrompt, setOptionPrompt] = useState(false);
+  const initialShared = shoesProp === undefined ? getCachedShowcasePayload() : null;
+  const [liveShoes, setLiveShoes] = useState<ShoeItem[]>(() =>
+    initialShared ? initialShared.shoes.map(mapApiShoeToItem) : []
+  );
+  const [liveConfig, setLiveConfig] = useState<Partial<ShowcaseConfig>>(
+    () => initialShared?.config ?? {}
+  );
+  const [loaded, setLoaded] = useState<boolean>(shoesProp !== undefined || initialShared !== null);
 
   useEffect(() => {
     if (shoesProp !== undefined) {
@@ -121,47 +177,50 @@ export function ShoeShowcase3D({
       return;
     }
     let cancelled = false;
-    const loadShoes = async () => {
+    const loadShoes = async (forceFresh: boolean) => {
       try {
-        const res = await fetch(`/api/showcase?_t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error('Failed to load shoes showcase');
-        const data = await res.json();
+        const data = await fetchShowcasePayload({ forceFresh, usePrefetch: !forceFresh });
         if (cancelled) return;
-        const rows = Array.isArray(data?.shoes) ? data.shoes : [];
-        setLiveShoes(rows.map(mapApiShoeToItem));
-        if (data?.config && typeof data.config === 'object') {
-          setLiveConfig(data.config);
+        if (data) {
+          setLiveShoes(data.shoes.map(mapApiShoeToItem));
+          setLiveConfig(data.config || {});
         }
       } catch {
-        // Keep existing loaded shoes on transient network/DB errors
+        if (!cancelled && !getCachedShowcasePayload()) setLiveShoes([]);
       } finally {
         if (!cancelled) setLoaded(true);
       }
     };
-    loadShoes();
-    const onUpdated = () => loadShoes();
+    loadShoes(false);
+    const onUpdated = () => {
+      invalidateShowcaseCache();
+      loadShoes(true);
+    };
     window.addEventListener('obkd:showcase-updated', onUpdated);
+    window.addEventListener('obkd:catalog-updated', onUpdated);
     return () => {
       cancelled = true;
       window.removeEventListener('obkd:showcase-updated', onUpdated);
+      window.removeEventListener('obkd:catalog-updated', onUpdated);
     };
   }, [shoesProp]);
 
   const shoes = shoesProp !== undefined ? shoesProp : liveShoes;
   const total = shoes.length;
-  const resolvedEyebrow = eyebrow ?? liveConfig.shoeEyebrow ?? DEFAULT_SHOE_EYEBROW;
-  const resolvedHeading = heading ?? liveConfig.shoeHeading ?? DEFAULT_SHOE_HEADING;
-  const resolvedSubtitle = subtitle ?? liveConfig.shoeSubtitle ?? DEFAULT_SHOE_SUBTITLE;
+  const resolvedEyebrow = eyebrow !== undefined ? eyebrow : (liveConfig.shoeEyebrow || DEFAULT_SHOE_EYEBROW);
+  const resolvedHeading = (heading !== undefined ? heading : liveConfig.shoeHeading) || DEFAULT_SHOE_HEADING;
+  const resolvedSubtitle = subtitle !== undefined ? subtitle : (liveConfig.shoeSubtitle || DEFAULT_SHOE_SUBTITLE);
 
   const [tier, setTier] = useState<ViewportTier>(() =>
     typeof window === 'undefined' ? 'desktop' : getViewportTier(window.innerWidth)
   );
   const [activeIndex, setActiveIndex] = useState(0);
-  const [selectedSize, setSelectedSize] = useState<number>(
-    () => shoes[0]?.sizes?.[2] || shoes[0]?.sizes?.[0] || 42
-  );
+  const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedColor, setSelectedColor] = useState<string>('');
+  const [extraSelections, setExtraSelections] = useState<Record<string, string>>({});
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [checkoutItem, setCheckoutItem] = useState<ExpressCheckoutItem | null>(null);
+  const [bagSnapshot, setBagSnapshot] = useState<BagDropSnapshot | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
     typeof window === 'undefined' ? false : window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -178,7 +237,13 @@ export function ShoeShowcase3D({
 
   const inViewRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
-  const wakeRafRef = useRef<(() => void) | null>(null);
+  const wakeRafRef = useRef<() => void>(() => {});
+  const itemStyleCacheRef = useRef<Array<{ vis: string; z: string; pe: string; filter: string }>>([]);
+  const hasEnteredRef = useRef<boolean>(Boolean(previewMode));
+  const entranceStartAtRef = useRef<number | null>(null);
+  const entranceSettledAtRef = useRef<number | null>(null);
+  const entranceSettledRef = useRef<boolean>(Boolean(previewMode));
+  const renderNowRef = useRef<() => void>(() => {});
   const positionRef = useRef(0);
   const targetRef = useRef(0);
   const velocityRef = useRef(0);
@@ -211,6 +276,89 @@ export function ShoeShowcase3D({
 
   const activeShoe = shoes[activeIndex] || shoes[0];
 
+  const [stageWidth, setStageWidth] = useState<number>(() =>
+    typeof window === 'undefined' ? 1280 : window.innerWidth
+  );
+  const {
+    hasEntered,
+    settled: entranceSettled,
+    enterCycle,
+    forceSettle: forceRevealSettle,
+  } = useFullSectionReveal(sectionRef, {
+    immediate: previewMode,
+    disabled: prefersReducedMotion,
+    settleMs: 2500,
+    readyKey: `${loaded}-${total}`,
+    replay: true,
+    fullRatio: 0.35,
+    fullCoverage: 0.45,
+    useFallback: true,
+    startDelayMs: 0,
+    resetWhenOutOfUnobstructedView: true,
+    resetRatio: 0.06,
+  });
+
+  const forceSettle = useCallback(() => {
+    forceRevealSettle();
+    hasEnteredRef.current = true;
+    entranceStartAtRef.current = null;
+    if (!entranceSettledRef.current) {
+      entranceSettledRef.current = true;
+      entranceSettledAtRef.current = performance.now();
+    }
+    renderNowRef.current();
+    wakeRafRef.current();
+  }, [forceRevealSettle]);
+
+  useEffect(() => {
+    hasEnteredRef.current = hasEntered;
+    if (hasEntered && !entranceSettled) {
+      entranceSettledRef.current = false;
+      entranceSettledAtRef.current = null;
+      entranceStartAtRef.current = performance.now();
+      itemStyleCacheRef.current = [];
+      renderNowRef.current();
+      wakeRafRef.current();
+    } else if (!hasEntered) {
+      entranceStartAtRef.current = null;
+      entranceSettledRef.current = false;
+      entranceSettledAtRef.current = null;
+      itemStyleCacheRef.current = [];
+      renderNowRef.current();
+    }
+  }, [hasEntered, entranceSettled, enterCycle]);
+
+  useEffect(() => {
+    entranceSettledRef.current = entranceSettled;
+    if (entranceSettled) {
+      entranceStartAtRef.current = null;
+      if (entranceSettledAtRef.current === null) {
+        entranceSettledAtRef.current = performance.now();
+      }
+      renderNowRef.current();
+      wakeRafRef.current();
+    } else {
+      entranceSettledAtRef.current = null;
+    }
+  }, [entranceSettled]);
+
+  // Measure actual stage width so outer images never clip left or right
+  useEffect(() => {
+    const el = stageRef.current;
+    const measure = () => {
+      const nextW = el?.clientWidth || window.innerWidth;
+      if (nextW > 0) setStageWidth(nextW);
+    };
+    measure();
+    if (el && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure, { passive: true });
+    return () => window.removeEventListener('resize', measure);
+  }, [loaded, total]);
+
   useEffect(() => {
     const onResize = () => setTier(getViewportTier(window.innerWidth));
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -223,66 +371,120 @@ export function ShoeShowcase3D({
     };
   }, []);
 
-  // Preload shoe cutouts lazily when approaching the showcase (not on initial mobile paint)
+  // Preload all shoe cutouts immediately so the carousel opens with zero delay
   useEffect(() => {
     if (typeof window === 'undefined' || shoes.length === 0) return;
-    const el = sectionRef.current;
-    let started = false;
     const imgs: HTMLImageElement[] = [];
-
-    const runPreload = () => {
-      if (started) return;
-      started = true;
-      const w = window.innerWidth < 640 ? 400 : 700;
-      shoes.forEach((s) => {
-        if (!s.image) return;
-        const img = new Image();
-        img.decoding = 'async';
-        img.referrerPolicy = 'no-referrer';
-        img.src = w <= 400 && /\/src\/assets\/images\/shoe_[a-z_]+_cutout\.webp/i.test(s.image)
-          ? s.image.replace(/\.webp(\?.*)?$/i, '-sm.webp$1')
-          : s.image;
-        imgs.push(img);
-      });
-    };
-
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      runPreload();
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          runPreload();
-          io.disconnect();
-        }
-      },
-      { rootMargin: '360px 0px' }
-    );
-    io.observe(el);
+    shoes.forEach((s) => {
+      if (!s.image) return;
+      const img = new Image();
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.src = s.image;
+      imgs.push(img);
+    });
     return () => {
-      io.disconnect();
       imgs.length = 0;
     };
   }, [shoes]);
 
-  // Keep selected size synced with active shoe
-  useEffect(() => {
-    const shoe = shoes[activeIndex];
-    if (!shoe || !shoe.sizes.length) return;
-    setSelectedSize((prev) =>
-      shoe.sizes.includes(prev) ? prev : shoe.sizes[Math.floor(shoe.sizes.length / 2)] || shoe.sizes[0]
-    );
-  }, [activeIndex, shoes]);
+  const activeOptions = useMemo(
+    () =>
+      activeShoe
+        ? resolveShowcaseOptions({
+            sizes: activeShoe.sizes,
+            colors: activeShoe.colors,
+            options: activeShoe.options,
+            productType: activeShoe.productType,
+            name: activeShoe.name,
+            fabric: activeShoe.fabric || activeShoe.tagline,
+          })
+        : { sizes: [], colors: [], extraOptions: [], isFootwearSizing: false },
+    [activeShoe]
+  );
 
-  // Demand-driven 60fps rAF loop: stops completely when offscreen, tab hidden, or idle on mobile
+  // Never auto-select size, colour, or extra options — customer must choose explicitly
+  useEffect(() => {
+    if (!activeShoe) return;
+    setSelectedSize('');
+    setSelectedColor('');
+    setExtraSelections({});
+    setOptionPrompt(false);
+  }, [activeShoe?.id]);
+
+  // Track viewport visibility to pause/resume rAF loop cleanly offscreen
+  useEffect(() => {
+    const el = sectionRef.current;
+    const onVisibility = () => {
+      if (!document.hidden && inViewRef.current) {
+        wakeRafRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      inViewRef.current = true;
+      wakeRafRef.current();
+      return () => document.removeEventListener('visibilitychange', onVisibility);
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((e) => e.isIntersecting);
+        inViewRef.current = visible;
+        if (visible && !document.hidden) {
+          wakeRafRef.current();
+        }
+      },
+      { rootMargin: '120px 0px' }
+    );
+    io.observe(el);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      io.disconnect();
+    };
+  }, []);
+
+  // Responsive carousel geometry: mathematically guarantees visible outer images never clip left or right
+  const layout = useMemo(() => {
+    const W = Math.max(300, stageWidth || (typeof window === 'undefined' ? 1280 : window.innerWidth));
+    const base = BASE_SHOE_SIZE[tier];
+    const aspect = base.h / base.w;
+    if (tier === 'mobile') {
+      const w = Math.min(base.w, Math.max(200, W - 40));
+      const h = Math.round(w * aspect);
+      return {
+        shoeW: w,
+        shoeH: h,
+        spacing: Math.max(W + 40, w + 60),
+        maxVisibleSide: 0,
+      };
+    }
+    const maxVisibleSide = W >= 900 ? 2 : 1;
+    const outerScale = maxVisibleSide === 2 ? 0.68 : 0.84;
+    const sidePad = 28;
+    const maxAllowedW = Math.floor((W - sidePad * 2) / (outerScale + (maxVisibleSide === 2 ? 1.5 : 1.0)));
+    const w = Math.min(base.w, Math.max(220, maxAllowedW));
+    const h = Math.round(w * aspect);
+    const outerHalf = (w * outerScale) / 2;
+    const maxSafeSpacing = (W / 2 - sidePad - outerHalf) / maxVisibleSide;
+    const spacing = Math.min(base.spacing, Math.max(100, maxSafeSpacing));
+    return {
+      shoeW: w,
+      shoeH: h,
+      spacing,
+      maxVisibleSide,
+    };
+  }, [stageWidth, tier]);
+
+  // Wakeable 60fps rAF loop for carousel arc, sine levitation, contact shadow & glow
   useEffect(() => {
     if (total === 0) return;
     let lastNow = performance.now();
-    const { spacing } = BASE_SHOE_SIZE[tier];
-    const isMobile = tier === 'mobile';
+    const { spacing, maxVisibleSide } = layout;
 
-    const renderCarouselFrame = (now: number, dt: number): boolean => {
+    const renderOnce = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+
       if (modeRef.current === 'inertia') {
         positionRef.current += velocityRef.current * dt;
         velocityRef.current *= Math.exp(-3.4 * dt);
@@ -307,6 +509,16 @@ export function ShoeShowcase3D({
       }
 
       const tSec = now * 0.001;
+
+      // Keep items completely steady (zero dip/bounce) until the rise entrance finishes, and skip continuous idle bob on mobile
+      const bobRamp =
+        tier === 'mobile' ||
+        prefersReducedMotion ||
+        !entranceSettledRef.current ||
+        entranceSettledAtRef.current === null
+          ? 0
+          : Math.min(1, Math.max(0, (now - entranceSettledAtRef.current) / 900));
+
       for (let i = 0; i < total; i++) {
         const itemEl = itemRefs.current[i];
         if (!itemEl) continue;
@@ -314,122 +526,148 @@ export function ShoeShowcase3D({
         const rel = wrappedDelta(i, pos, total);
         const absRel = Math.abs(rel);
 
-        const x = rel * spacing;
-        const arcY = Math.pow(Math.min(absRel, 2.5), 1.45) * (isMobile ? 14 : 28);
-        const scale = isMobile
-          ? Math.max(0.84, 1 - absRel * 0.14)
-          : Math.max(0.56, 1 - absRel * 0.22);
-        const opacity = isMobile
-          ? absRel >= 0.72
-            ? 0
-            : Math.max(0, 1 - absRel * 1.45)
-          : absRel > 2.15
-            ? 0
-            : Math.max(0, 1 - absRel * 0.34);
-        const rotY = Math.max(-34, Math.min(34, -rel * 16));
-        const zIndex = Math.round(50 - absRel * 12);
+        const targetX = rel * spacing;
+        const targetArcY = Math.pow(Math.min(absRel, 2.5), 1.38) * (tier === 'mobile' ? 14 : 22);
+        const targetScale =
+          tier === 'mobile'
+            ? Math.max(0.76, 1 - absRel * 0.2)
+            : Math.max(0.64, 1 - absRel * 0.16);
+        const targetOpacity =
+          maxVisibleSide === 0
+            ? absRel <= 0.15
+              ? 1
+              : Math.max(0, 1 - (absRel - 0.15) / 0.55)
+            : maxVisibleSide === 1
+              ? absRel <= 1
+                ? 1 - absRel * 0.16
+                : Math.max(0, 0.84 * (1 - (absRel - 1) / 0.4))
+              : absRel <= 2
+                ? 1 - absRel * 0.16
+                : Math.max(0, 0.68 * (1 - (absRel - 2) / 0.38));
+        const targetRotY = Math.max(-28, Math.min(28, -rel * 13));
 
-        itemEl.style.transform = `translate3d(${x.toFixed(2)}px, ${arcY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
-        itemEl.style.opacity = opacity.toFixed(3);
-        itemEl.style.visibility = opacity <= 0.01 ? 'hidden' : 'visible';
-        itemEl.style.zIndex = String(zIndex);
-        itemEl.style.pointerEvents = opacity > 0.25 ? 'auto' : 'none';
+        const nextVis = targetOpacity <= 0.01 ? 'hidden' : 'visible';
+        const nextZ = String(Math.round(50 - absRel * 12));
+        const nextPe = targetOpacity > 0.25 ? 'auto' : 'none';
+        const isFrontSharp = absRel < 0.08;
+        const blurPx = isFrontSharp || tier === 'mobile' ? 0 : Math.min(0.42, absRel * 0.18);
+        const satPct = isFrontSharp ? 1 : Math.max(0.93, 1 - absRel * 0.035);
+        const nextFilter =
+          isFrontSharp || tier === 'mobile'
+            ? 'none'
+            : `blur(${blurPx.toFixed(2)}px) saturate(${satPct.toFixed(2)})`;
 
-        // Disable continuous idle bobbing on mobile for smooth low-end phone performance
-        const bob =
-          prefersReducedMotion || isMobile
-            ? 0
-            : Math.sin(tSec * 1.9 + i * 1.35) * (absRel < 0.5 ? 7.5 : 4.5);
-        const floatEl = floatRefs.current[i];
-        if (floatEl) {
-          floatEl.style.transform = `translate3d(0, ${bob.toFixed(2)}px, 0)`;
+        itemEl.style.transform =
+          isFrontSharp && Math.abs(targetArcY) < 0.35 && Math.abs(targetX) < 0.35 && Math.abs(targetScale - 1) < 0.002
+            ? 'none'
+            : `translate3d(${targetX.toFixed(2)}px, ${targetArcY.toFixed(2)}px, 0) scale(${targetScale.toFixed(4)})`;
+        itemEl.style.opacity = targetOpacity.toFixed(3);
+        const cached =
+          itemStyleCacheRef.current[i] ||
+          (itemStyleCacheRef.current[i] = { vis: '', z: '', pe: '', filter: '' });
+        if (cached.vis !== nextVis) {
+          cached.vis = nextVis;
+          itemEl.style.visibility = nextVis;
+        }
+        if (cached.z !== nextZ) {
+          cached.z = nextZ;
+          itemEl.style.zIndex = nextZ;
+        }
+        if (cached.pe !== nextPe) {
+          cached.pe = nextPe;
+          itemEl.style.pointerEvents = nextPe;
+        }
+        if (cached.filter !== nextFilter) {
+          cached.filter = nextFilter;
+          itemEl.style.filter = nextFilter;
         }
 
+        // Sine-wave floating levitation (ramps in gently AFTER entrance completes)
+        const bob =
+          bobRamp === 0
+            ? 0
+            : Math.sin(tSec * 1.9 + i * 1.35) * (absRel < 0.5 ? 6.5 : 4) * bobRamp;
+        const floatEl = floatRefs.current[i];
+        if (floatEl) {
+          floatEl.style.transform = bob === 0 ? 'none' : `translate3d(0, ${bob.toFixed(2)}px, 0)`;
+        }
+
+        // Contact shadow follows floating height cleanly (fades/rises inside the slot reveal wrapper)
         const shadowEl = shadowRefs.current[i];
         if (shadowEl) {
           const heightFactor = 1 - bob / 28;
-          const sScale = Math.max(0.66, Math.min(1.12, 0.92 * heightFactor));
-          const sOpacity = Math.max(0.24, Math.min(0.68, 0.52 * heightFactor));
+          const sScale = Math.max(0.45, Math.min(1.12, 0.94 * heightFactor));
+          const sOpacity = Math.max(0, Math.min(0.66, 0.5 * heightFactor));
           shadowEl.style.transform = `scale(${sScale.toFixed(3)}, 1)`;
-          shadowEl.style.opacity = (sOpacity * (absRel > 1.8 ? 0.35 : 1)).toFixed(3);
+          shadowEl.style.opacity = (sOpacity * (absRel > 1.8 ? 0.55 : 1)).toFixed(3);
         }
 
+        // Keep center front image razor-sharp (no unnecessary perspective layer when unhovered)
         const tiltEl = tiltRefs.current[i];
         if (tiltEl) {
-          const isHovered = !isMobile && hoveredIdxRef.current === i && absRel < 0.45 && modeRef.current !== 'drag';
+          const isHovered = hoveredIdxRef.current === i && absRel < 0.45 && modeRef.current !== 'drag' && entranceSettledRef.current;
           const rx = isHovered ? hoverTiltRef.current.y * 8 : 0;
-          const ry = rotY + (isHovered ? hoverTiltRef.current.x * 12 : 0);
-          tiltEl.style.transform = isMobile
-            ? `rotateY(${ry.toFixed(2)}deg)`
-            : `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+          const ry = targetRotY + (isHovered ? hoverTiltRef.current.x * 12 : 0);
+          if (isFrontSharp && !isHovered && Math.abs(ry) < 0.35 && Math.abs(rx) < 0.35) {
+            tiltEl.style.transform = 'none';
+          } else {
+            tiltEl.style.transform = `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+          }
         }
       }
-
-      return modeRef.current !== 'idle' || hoveredIdxRef.current !== null;
     };
 
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
-      lastNow = now;
-      const keepActive = renderCarouselFrame(now, dt);
-      const keepAmbient = !prefersReducedMotion && !isMobile && inViewRef.current && !document.hidden;
-      if ((keepActive || keepAmbient) && !document.hidden && inViewRef.current) {
-        rafIdRef.current = window.requestAnimationFrame(tick);
+    const frame = (now: number) => {
+      if (document.hidden) {
+        rafIdRef.current = null;
+        return;
+      }
+      const entranceRunning =
+        !prefersReducedMotion &&
+        hasEnteredRef.current &&
+        !entranceSettledRef.current;
+      if (!inViewRef.current && modeRef.current === 'idle' && !entranceRunning) {
+        rafIdRef.current = null;
+        return;
+      }
+      renderOnce(now);
+      const keepAnimating =
+        modeRef.current !== 'idle' ||
+        entranceRunning ||
+        (tier !== 'mobile' && !prefersReducedMotion && inViewRef.current);
+      if (keepAnimating && !document.hidden) {
+        rafIdRef.current = window.requestAnimationFrame(frame);
       } else {
         rafIdRef.current = null;
       }
     };
 
-    const wakeRaf = () => {
-      if (rafIdRef.current !== null) return;
-      if (document.hidden || !inViewRef.current) return;
+    const wake = () => {
+      if (rafIdRef.current !== null || document.hidden) return;
       lastNow = performance.now();
-      rafIdRef.current = window.requestAnimationFrame(tick);
+      rafIdRef.current = window.requestAnimationFrame(frame);
     };
-    wakeRafRef.current = wakeRaf;
+    wakeRafRef.current = wake;
+    renderNowRef.current = () => renderOnce(performance.now());
 
-    // Render initial settled positions immediately
-    renderCarouselFrame(performance.now(), 0.016);
-
-    const onVisibility = () => {
-      if (!document.hidden && inViewRef.current) wakeRaf();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
-    const el = sectionRef.current;
-    let io: IntersectionObserver | null = null;
-    if (el && typeof IntersectionObserver !== 'undefined') {
-      io = new IntersectionObserver(
-        (entries) => {
-          const visible = entries.some((e) => e.isIntersecting);
-          inViewRef.current = visible;
-          if (visible && !document.hidden) {
-            renderCarouselFrame(performance.now(), 0.016);
-            wakeRaf();
-          }
-        },
-        { rootMargin: '120px 0px' }
-      );
-      io.observe(el);
-    } else {
-      inViewRef.current = true;
-      wakeRaf();
+    // Position shoes accurately once on mount
+    renderOnce(performance.now());
+    if ((inViewRef.current || (hasEnteredRef.current && !entranceSettledRef.current)) && !document.hidden) {
+      wake();
     }
 
     return () => {
-      wakeRafRef.current = null;
-      document.removeEventListener('visibilitychange', onVisibility);
-      io?.disconnect();
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
     };
-  }, [total, tier, prefersReducedMotion]);
+  }, [total, tier, layout, prefersReducedMotion]);
 
   const goToIndex = useCallback(
     (idx: number) => {
       if (total === 0) return;
+      forceSettle();
       const cur = positionRef.current;
       const delta = wrappedDelta(idx, cur, total);
       targetRef.current = cur + delta;
@@ -437,9 +675,9 @@ export function ShoeShowcase3D({
       modeRef.current = 'settle';
       activeIdxRef.current = ((idx % total) + total) % total;
       setActiveIndex(activeIdxRef.current);
-      wakeRafRef.current?.();
+      wakeRafRef.current();
     },
-    [total]
+    [total, forceSettle]
   );
 
   // Pointer drag handlers with setPointerCapture
@@ -448,6 +686,7 @@ export function ShoeShowcase3D({
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-no-drag="true"]')) return;
+    forceSettle();
 
     dragRef.current = {
       active: true,
@@ -477,6 +716,7 @@ export function ShoeShowcase3D({
       drag.dragging = true;
       didDragRef.current = true;
       modeRef.current = 'drag';
+      wakeRafRef.current();
       try {
         stageRef.current?.setPointerCapture(e.pointerId);
         drag.captured = true;
@@ -485,8 +725,7 @@ export function ShoeShowcase3D({
       }
     }
 
-    const { spacing } = BASE_SHOE_SIZE[tier];
-    const dragDivisor = tier === 'mobile' ? 210 : Math.max(120, spacing);
+    const dragDivisor = tier === 'mobile' ? Math.max(160, Math.round(layout.shoeW * 0.8)) : Math.max(120, layout.spacing);
     const now = performance.now();
     const dt = Math.max(0.004, (now - drag.lastTime) / 1000);
     const stepDelta = -(e.clientX - drag.lastX) / dragDivisor;
@@ -494,7 +733,6 @@ export function ShoeShowcase3D({
     drag.lastX = e.clientX;
     drag.lastTime = now;
     positionRef.current = drag.startPos - dx / dragDivisor;
-    wakeRafRef.current?.();
   };
 
   const finishDrag = (e: React.PointerEvent, cancelled = false) => {
@@ -518,7 +756,7 @@ export function ShoeShowcase3D({
     } else {
       modeRef.current = 'inertia';
     }
-    wakeRafRef.current?.();
+    wakeRafRef.current();
 
     window.setTimeout(() => {
       didDragRef.current = false;
@@ -531,7 +769,7 @@ export function ShoeShowcase3D({
       positionRef.current += e.deltaX / Math.max(200, BASE_SHOE_SIZE[tier].spacing);
       targetRef.current = Math.round(positionRef.current);
       modeRef.current = 'settle';
-      wakeRafRef.current?.();
+      wakeRafRef.current();
     }
   };
 
@@ -563,46 +801,115 @@ export function ShoeShowcase3D({
     setDetailsOpen(true);
   };
 
+  const matchedVariant = useMemo(
+    () =>
+      activeShoe
+        ? findMatchingVariant(activeShoe.variants, selectedSize, selectedColor, extraSelections)
+        : undefined,
+    [activeShoe, selectedSize, selectedColor, extraSelections]
+  );
+
+  const activeRegularPrice = useMemo(() => {
+    if (!activeShoe) return 0;
+    if (matchedVariant?.compare_at_price && Number(matchedVariant.compare_at_price) > Number(matchedVariant.price)) {
+      return Number(matchedVariant.compare_at_price);
+    }
+    return Number(activeShoe.price || matchedVariant?.price || 0);
+  }, [activeShoe, matchedVariant]);
+
+  const activeEffectivePrice = useMemo(() => {
+    if (!activeShoe) return 0;
+    if (matchedVariant && Number(matchedVariant.price) > 0) {
+      return Number(matchedVariant.price);
+    }
+    if (activeShoe.salePrice !== null && activeShoe.salePrice !== undefined && Number(activeShoe.salePrice) > 0 && Number(activeShoe.salePrice) < activeRegularPrice) {
+      return Number(activeShoe.salePrice);
+    }
+    return activeRegularPrice;
+  }, [activeShoe, activeRegularPrice, matchedVariant]);
+
+  const activeHasSale = activeEffectivePrice > 0 && activeRegularPrice > activeEffectivePrice;
+  const activeVariantLabel = useMemo(
+    () => buildVariantSummary(selectedSize, selectedColor, extraSelections, activeOptions.isFootwearSizing),
+    [selectedSize, selectedColor, extraSelections, activeOptions.isFootwearSizing]
+  );
+
+  const validateShoeSelection = useCallback(() => {
+    const ok = validateRequiredOptions({
+      hasSize: activeOptions.sizes.length > 0,
+      hasColor: activeOptions.colors.length > 0,
+      selectedSize,
+      selectedColor,
+    });
+    if (!ok) {
+      setOptionPrompt(true);
+      showToast(MISSING_OPTIONS_MESSAGE, 'error');
+      return false;
+    }
+    setOptionPrompt(false);
+    return true;
+  }, [activeOptions.sizes.length, activeOptions.colors.length, selectedSize, selectedColor, showToast]);
+
   const handleAddToCart = async () => {
     if (!activeShoe) return;
-    if (onAddToCart) onAddToCart(activeShoe, selectedSize);
+    if (!validateShoeSelection()) return;
+    if (onAddToCart) onAddToCart(activeShoe, selectedSize, selectedColor || undefined);
 
-    const syntheticId = -hashShoeId(`${activeShoe.id}-${selectedSize}`);
+    const hasRealVariant = Boolean(activeShoe.productId && matchedVariant && matchedVariant.id > 0);
+    const productId = hasRealVariant ? Number(activeShoe.productId) : -hashShoeId(`${activeShoe.id}-${activeVariantLabel}`);
+    const variantId = hasRealVariant ? Number(matchedVariant!.id) : productId;
+
+    const productOptions = [
+      ...(activeOptions.sizes.length > 0 ? [{ id: productId, product_id: productId, name: 'Size', position: 0, values: activeOptions.sizes }] : []),
+      ...(activeOptions.colors.length > 0 ? [{ id: productId - 1, product_id: productId, name: 'Color', position: 1, values: activeOptions.colors }] : []),
+      ...activeOptions.extraOptions.map((op, i) => ({
+        id: productId - 2 - i,
+        product_id: productId,
+        name: op.name,
+        position: 2 + i,
+        values: op.values,
+      })),
+    ];
+
     const syntheticProduct: Product = {
-      id: syntheticId,
+      id: productId,
       title: activeShoe.name,
       slug: activeShoe.id,
       description: activeShoe.description || activeShoe.tagline,
       vendor: 'Outfits By KD',
-      product_type: 'Footwear',
-      tags: ['footwear', 'showcase'],
+      product_type: activeShoe.productType || 'Showcase',
+      tags: ['showcase'],
       status: 'active',
       is_featured: 1,
       is_new: 1,
-      fabric: activeShoe.materialFinish || 'leather',
+      fabric: activeShoe.fabric || activeShoe.tagline || '',
+      colors: activeOptions.colors,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       images: activeShoe.image
-        ? [{ id: syntheticId, product_id: syntheticId, url: activeShoe.image, alt_text: activeShoe.name, position: 0 }]
+        ? [{ id: productId, product_id: productId, url: activeShoe.image, alt_text: activeShoe.name, position: 0 }]
         : [],
-      options: [{ id: syntheticId, product_id: syntheticId, name: 'Size', position: 0, values: activeShoe.sizes.map(String) }],
-      variants: [],
+      options: activeShoe.options?.length ? activeShoe.options : productOptions,
+      variants: activeShoe.variants || [],
     };
-    const syntheticVariant: ProductVariant = {
-      id: syntheticId,
-      product_id: syntheticId,
-      sku: `KD-SH-${Math.abs(syntheticId)}`,
-      price: activeShoe.price,
-      compare_at_price: null,
-      stock_quantity: 12,
-      weight: 0.9,
-      option1: String(selectedSize),
-      allow_backorder: 1,
-      track_inventory: 0,
-    };
+    const resolvedVariant: ProductVariant = hasRealVariant && matchedVariant
+      ? matchedVariant
+      : {
+          id: variantId,
+          product_id: productId,
+          sku: `KD-SC-${Math.abs(variantId)}`,
+          price: activeEffectivePrice,
+          compare_at_price: activeHasSale ? activeRegularPrice : null,
+          stock_quantity: 12,
+          weight: activeOptions.isFootwearSizing ? 0.9 : 0.6,
+          option1: selectedSize || activeVariantLabel,
+          option2: selectedColor || null,
+          allow_backorder: 1,
+          track_inventory: 0,
+        };
 
     try {
-      await addToCart(syntheticProduct, syntheticVariant, 1, false);
+      await addToCart(syntheticProduct, resolvedVariant, 1, false);
     } catch {
       // non-blocking
     }
@@ -610,28 +917,119 @@ export function ShoeShowcase3D({
       method: 'POST',
       body: JSON.stringify({
         session_id: guestSessionId || `guest_${Date.now()}`,
-        subtotal: activeShoe.price,
-        items: [{ title: activeShoe.name, variant_title: `EU ${selectedSize}`, price: activeShoe.price, quantity: 1, image: activeShoe.image }],
+        subtotal: activeEffectivePrice,
+        items: [{ title: activeShoe.name, variant_title: activeVariantLabel, price: activeEffectivePrice, quantity: 1, image: activeShoe.image }],
       }),
     }).catch(() => {});
-    showToast(`${activeShoe.name} (EU ${selectedSize}) added to cart`, 'success');
+    showToast(`${activeShoe.name}${activeVariantLabel !== 'Standard' ? ` (${activeVariantLabel})` : ''} added to cart`, 'success');
     setDetailsOpen(false);
   };
 
   const handleBuyNow = () => {
-    if (!activeShoe) return;
-    const syntheticId = -hashShoeId(`${activeShoe.id}-${selectedSize}`);
-    setDetailsOpen(false);
-    setCheckoutItem({
-      product_id: syntheticId,
-      variant_id: syntheticId,
+    if (!activeShoe || bagSnapshot) return;
+    if (!validateShoeSelection()) return;
+    const hasRealVariant = Boolean(activeShoe.productId && matchedVariant && matchedVariant.id > 0);
+    const productId = hasRealVariant ? Number(activeShoe.productId) : -hashShoeId(`${activeShoe.id}-${activeVariantLabel}`);
+    const variantId = hasRealVariant ? Number(matchedVariant!.id) : productId;
+    const expressItem: ExpressCheckoutItem = {
+      product_id: productId,
+      variant_id: variantId,
       title: activeShoe.name,
-      variant_title: `Size: EU ${selectedSize}`,
-      sku: `KD-SH-${Math.abs(syntheticId)}`,
-      price: activeShoe.price,
+      variant_title: activeVariantLabel,
+      sku: (hasRealVariant && matchedVariant?.sku) || `KD-SC-${Math.abs(variantId)}`,
+      price: activeEffectivePrice,
       quantity: 1,
       image: activeShoe.image,
-      weight: 0.9,
+      weight: matchedVariant?.weight || (activeOptions.isFootwearSizing ? 0.9 : 0.6),
+    };
+
+    const centerEl = floatRefs.current[activeIndex] || itemRefs.current[activeIndex];
+    const rect = centerEl?.getBoundingClientRect();
+    const startRect = rect && rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : { left: window.innerWidth / 2 - layout.shoeW / 2, top: 180, width: layout.shoeW, height: layout.shoeH };
+
+    const shoeSnap = activeShoe;
+    const sz = selectedSize;
+    const col = selectedColor;
+    const varLabel = activeVariantLabel;
+    const effPrice = activeEffectivePrice;
+    const regPrice = activeRegularPrice;
+    const hasSaleSnap = activeHasSale;
+    const isFoot = activeOptions.isFootwearSizing;
+    const sizesList = activeOptions.sizes;
+    const colorsList = activeOptions.colors;
+    const extrasList = activeOptions.extraOptions;
+
+    const takenKey = `shoe:${shoeSnap.id}`;
+    pendingTakenRef.current = { takenKey, variantId };
+    markItemTaken(takenKey, { productId, variantId, slug: shoeSnap.id });
+
+    setDetailsOpen(false);
+    setBagSnapshot({
+      runId: Date.now(),
+      imageUrl: shoeSnap.image,
+      startRect,
+      tier: getBagDropTier(),
+      reducedMotion: prefersReducedMotion || prefersReducedMotionNow(),
+      dropShadow: isKnownTransparentCutoutUrl(shoeSnap.image)
+        ? tier === 'mobile'
+          ? SHOE_DROP_SHADOW_MOBILE
+          : SHOE_DROP_SHADOW
+        : undefined,
+      imgFitClass: 'object-contain',
+      imgExtraClass: 'mix-blend-multiply',
+      onCommit: () => {
+        if (onAddToCart) onAddToCart(shoeSnap, sz, col || undefined);
+        const syntheticProduct: Product = {
+          id: productId,
+          title: shoeSnap.name,
+          slug: shoeSnap.id,
+          description: shoeSnap.description || shoeSnap.tagline,
+          vendor: 'Outfits By KD',
+          product_type: shoeSnap.productType || 'Showcase',
+          tags: ['showcase'],
+          status: 'active',
+          is_featured: 1,
+          is_new: 1,
+          fabric: shoeSnap.fabric || shoeSnap.tagline || '',
+          colors: colorsList,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          images: shoeSnap.image
+            ? [{ id: productId, product_id: productId, url: shoeSnap.image, alt_text: shoeSnap.name, position: 0 }]
+            : [],
+          options: shoeSnap.options?.length
+            ? shoeSnap.options
+            : [
+                ...(sizesList.length > 0 ? [{ id: productId, product_id: productId, name: 'Size', position: 0, values: sizesList }] : []),
+                ...(colorsList.length > 0 ? [{ id: productId - 1, product_id: productId, name: 'Color', position: 1, values: colorsList }] : []),
+                ...extrasList.map((op, i) => ({ id: productId - 2 - i, product_id: productId, name: op.name, position: 2 + i, values: op.values })),
+              ],
+          variants: shoeSnap.variants || [],
+        };
+        const resolvedVariant: ProductVariant =
+          hasRealVariant && matchedVariant
+            ? matchedVariant
+            : {
+                id: variantId,
+                product_id: productId,
+                sku: `KD-SC-${Math.abs(variantId)}`,
+                price: effPrice,
+                compare_at_price: hasSaleSnap ? regPrice : null,
+                stock_quantity: 12,
+                weight: isFoot ? 0.9 : 0.6,
+                option1: sz || varLabel,
+                option2: col || null,
+                allow_backorder: 1,
+                track_inventory: 0,
+              };
+        Promise.resolve(addToCart(syntheticProduct, resolvedVariant, 1, false)).catch(() => {});
+      },
+      onComplete: () => {
+        setBagSnapshot(null);
+        setCheckoutItem(expressItem);
+      },
     });
   };
 
@@ -640,15 +1038,17 @@ export function ShoeShowcase3D({
 
   const whatsappUrl = useMemo(() => {
     if (!activeShoe) return '#';
-    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${activeShoe.name}" (Size: EU ${selectedSize}) — ${formatMoney(activeShoe.price, currency)}.`;
+    const detailPart = activeVariantLabel !== 'Standard' ? ` (${activeVariantLabel})` : '';
+    const msg = `Assalam-o-Alaikum Outfits By KD, I would like to order "${activeShoe.name}"${detailPart} — ${formatMoney(activeEffectivePrice, currency)}.`;
     return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(msg)}`;
-  }, [activeShoe, selectedSize, currency, whatsappNumber]);
+  }, [activeShoe, activeVariantLabel, activeEffectivePrice, currency, whatsappNumber]);
 
-  const { w: shoeW, h: shoeH } = BASE_SHOE_SIZE[tier];
-  const stageHeight = tier === 'mobile' ? 245 : tier === 'tablet' ? 290 : 325;
+  const { shoeW, shoeH } = layout;
+  const stageHeight = tier === 'mobile' ? Math.max(270, shoeH + 74) : tier === 'tablet' ? Math.max(330, shoeH + 92) : Math.max(390, shoeH + 104);
   const accentColor = activeShoe?.accentColor || '#FF4F87';
 
   if (!loaded) return null;
+  if (!previewMode && liveConfig.showShoeShowcase === false) return null;
   if (total === 0) {
     if (previewMode) {
       return (
@@ -664,23 +1064,64 @@ export function ShoeShowcase3D({
     <section
       ref={sectionRef}
       aria-label={resolvedHeading}
+      data-reveal-cycle={enterCycle}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       style={{ background }}
-      className="relative w-full overflow-hidden text-[#1F2937] border-b border-[#E8E8E8] pt-6 md:pt-8 pb-10 md:pb-12 select-none focus:outline-none"
+      className="relative w-full overflow-x-clip text-[#1F2937] border-b border-[#E8E8E8] pt-6 md:pt-8 pb-10 md:pb-12 select-none focus:outline-none"
     >
-      {/* Section Heading */}
+      {/* Section Heading — crisp, poised editorial reveal */}
       <div className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] text-center mb-6 md:mb-8">
-        <p className="text-[11px] font-medium uppercase tracking-[0.22em] text-[#6B7280]">
+        <p
+          style={{
+            opacity: hasEntered ? 1 : 0,
+            transform: hasEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 14px, 0)',
+            transition: hasEntered
+              ? 'opacity 680ms cubic-bezier(0.22, 1, 0.36, 1), transform 980ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'none',
+          }}
+          className="text-[11px] font-medium uppercase tracking-[0.22em] text-[#6B7280]"
+        >
           {resolvedEyebrow}
         </p>
-        <h2 className="mt-1.5 text-2xl sm:text-3xl font-semibold tracking-tight text-[#1F2937]">
+        <h2
+          style={{
+            opacity: hasEntered ? 1 : 0,
+            transform: hasEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 18px, 0)',
+            transition: hasEntered
+              ? 'opacity 760ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, transform 1100ms cubic-bezier(0.22, 1, 0.36, 1) 80ms'
+              : 'none',
+          }}
+          className="mt-1.5 text-2xl sm:text-3xl font-semibold tracking-tight text-[#1F2937]"
+        >
           {resolvedHeading}
         </h2>
-        <p className="mt-1.5 text-xs text-[#6B7280]">{resolvedSubtitle}</p>
+        <span
+          aria-hidden="true"
+          style={{
+            opacity: hasEntered ? 1 : 0,
+            transform: hasEntered ? 'scaleX(1)' : 'scaleX(0)',
+            transition: hasEntered
+              ? 'transform 1050ms cubic-bezier(0.22, 1, 0.36, 1) 180ms, opacity 520ms ease-out 180ms'
+              : 'none',
+          }}
+          className="mx-auto mt-2.5 block h-px w-10 origin-center bg-[#D1D5DB]"
+        />
+        <p
+          style={{
+            opacity: hasEntered ? 1 : 0,
+            transform: hasEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
+            transition: hasEntered
+              ? 'opacity 740ms cubic-bezier(0.22, 1, 0.36, 1) 240ms, transform 1020ms cubic-bezier(0.22, 1, 0.36, 1) 240ms'
+              : 'none',
+          }}
+          className="mt-2 text-xs text-[#6B7280]"
+        >
+          {resolvedSubtitle}
+        </p>
       </div>
 
-      {/* 2.5D Floating Arc Carousel Stage (NO left/right arrow buttons) */}
+      {/* 2.5D Floating Arc Carousel Stage — staggered center-out luxury runway reveal out of white */}
       <div
         ref={stageRef}
         onPointerDown={handlePointerDown}
@@ -689,13 +1130,45 @@ export function ShoeShowcase3D({
         onPointerCancel={(e) => finishDrag(e, true)}
         onWheel={handleWheel}
         style={{ height: `${stageHeight}px`, touchAction: 'pan-y' }}
-        className="relative z-10 w-full flex items-center justify-center cursor-grab active:cursor-grabbing overflow-hidden"
+        className="relative z-10 w-full cursor-grab active:cursor-grabbing overflow-hidden bg-white"
       >
-
+        <div className="relative h-full w-full flex items-center justify-center">
         {shoes.map((shoe, idx) => {
           const isCenter = idx === activeIndex;
-          const isNearby = Math.abs(wrappedDelta(idx, activeIndex, total)) <= 1.5;
+          const absDelta = Math.abs(wrappedDelta(idx, activeIndex, total));
+          const isNearby = absDelta <= 1.5;
           const failed = failedImages[shoe.id] || !shoe.image;
+
+          const depthRank = Math.min(2, Math.round(absDelta));
+          const riseY = (tier === 'mobile' ? 62 : 76) + depthRank * 16;
+          const riseScale = depthRank === 0 ? 0.96 : depthRank === 1 ? 0.93 : 0.9;
+          const riseDelay = depthRank * 260;
+          const riseDuration = 1450 + depthRank * 150;
+          const isEntranceActive = !prefersReducedMotion && hasEntered && !entranceSettled;
+
+          const revealStyle: React.CSSProperties & Record<string, string | number> =
+            prefersReducedMotion || entranceSettled
+              ? {
+                  opacity: 1,
+                  transform: 'none',
+                  animation: 'none',
+                }
+              : !hasEntered
+                ? {
+                    opacity: 0,
+                    transform: `translate3d(0px, ${riseY}px, 0px) scale(${riseScale})`,
+                    animation: 'none',
+                    '--femme-rise-y': `${riseY}px`,
+                    '--femme-rise-s': riseScale,
+                  }
+                : {
+                    animation: `femmeSlotRise ${riseDuration}ms cubic-bezier(0.22, 1, 0.36, 1) ${riseDelay}ms both`,
+                    willChange: 'transform, opacity',
+                    '--femme-rise-y': `${riseY}px`,
+                    '--femme-rise-s': riseScale,
+                  };
+
+          const isTaken = isItemTaken(`shoe:${shoe.id}`);
 
           return (
             <div
@@ -706,19 +1179,22 @@ export function ShoeShowcase3D({
               style={{
                 width: `${shoeW}px`,
                 height: `${shoeH + 34}px`,
-                willChange: 'transform, opacity',
               }}
-              className="absolute flex flex-col items-center justify-end cursor-pointer"
-              onClick={() => handleShoeCardClick(idx)}
+              aria-hidden={isTaken || undefined}
+              className={`absolute flex flex-col items-center justify-end ${
+                isTaken ? 'pointer-events-none' : 'cursor-pointer'
+              }`}
+              onClick={() => {
+                if (!isTaken) handleShoeCardClick(idx);
+              }}
               onPointerMove={(e) => {
-                if (e.pointerType !== 'mouse') return;
+                if (isTaken || e.pointerType !== 'mouse') return;
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                 hoverTiltRef.current = {
                   x: ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2,
                   y: ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * -2,
                 };
                 hoveredIdxRef.current = idx;
-                wakeRafRef.current?.();
               }}
               onPointerLeave={() => {
                 if (hoveredIdxRef.current === idx) {
@@ -728,70 +1204,109 @@ export function ShoeShowcase3D({
               }}
             >
               <div
-                ref={(el) => {
-                  floatRefs.current[idx] = el;
-                }}
-                style={{ width: `${shoeW}px`, height: `${shoeH}px`, willChange: 'transform' }}
-                className="flex items-center justify-center"
+                style={revealStyle}
+                className={`flex h-full w-full flex-col items-center justify-end ${isEntranceActive ? 'femme-slot-rise' : ''}`}
               >
                 <div
                   ref={(el) => {
-                    tiltRefs.current[idx] = el;
+                    floatRefs.current[idx] = el;
                   }}
-                  style={{ willChange: 'transform' }}
-                  className="h-full w-full flex items-center justify-center"
+                  style={{ width: `${shoeW}px`, height: `${shoeH}px` }}
+                  className={`flex items-center justify-center ${isTaken ? 'opacity-0 invisible' : ''}`}
                 >
-                  {failed ? (
-                    <div className="flex h-full w-full items-center justify-center rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] text-xs text-[#6B7280]">
-                      {shoe.name}
-                    </div>
-                  ) : (
-                    <img
-                      src={shoe.image}
-                      srcSet={buildImageSrcSet(shoe.image)}
-                      sizes="(max-width: 639px) 220px, (max-width: 1023px) 280px, 340px"
-                      alt={shoe.name}
-                      width={shoeW}
-                      height={shoeH}
-                      draggable={false}
-                      loading="lazy"
-                      decoding="async"
-                      fetchPriority={isCenter ? 'high' : 'auto'}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedImages((prev) => ({ ...prev, [shoe.id]: true }))
-                      }
-                      className={`h-full w-full object-contain mix-blend-multiply select-none pointer-events-none ${
-                        isKnownTransparentCutoutUrl(shoe.image) ? 'cutout-shadow' : ''
-                      }`}
-                    />
-                  )}
+                  <div
+                    ref={(el) => {
+                      tiltRefs.current[idx] = el;
+                    }}
+                    className="h-full w-full flex items-center justify-center"
+                  >
+                    {failed ? (
+                      <div className="flex h-full w-full items-center justify-center rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] text-xs text-[#6B7280]">
+                        {shoe.name}
+                      </div>
+                    ) : (
+                      <img
+                        src={shoe.image}
+                        srcSet={buildImageSrcSet(shoe.image)}
+                        sizes="(max-width: 639px) 292px, (max-width: 1023px) 344px, 400px"
+                        alt={shoe.name}
+                        width={shoeW}
+                        height={shoeH}
+                        draggable={false}
+                        loading={isCenter || isNearby ? 'eager' : 'lazy'}
+                        decoding="async"
+                        fetchPriority={isCenter ? 'high' : 'auto'}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => ({ ...prev, [shoe.id]: true }))
+                        }
+                        style={
+                          isKnownTransparentCutoutUrl(shoe.image)
+                            ? { filter: tier === 'mobile' ? SHOE_DROP_SHADOW_MOBILE : SHOE_DROP_SHADOW }
+                            : undefined
+                        }
+                        className="h-full w-full max-h-full max-w-full object-contain mix-blend-multiply select-none pointer-events-none"
+                      />
+                    )}
+                  </div>
                 </div>
-              </div>
 
-              {/* Realistic dull black studio floor shadow reacting to floating height */}
-              <div
-                ref={(el) => {
-                  shadowRefs.current[idx] = el;
-                }}
-                aria-hidden="true"
-                className="mt-2 h-3.5 w-[68%] rounded-full md:blur-[7px]"
-                style={{
-                  background:
-                    'radial-gradient(ellipse at center, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.08) 48%, transparent 78%)',
-                }}
-              />
+                {/* Realistic dull black studio floor shadow reacting to floating height */}
+                <div
+                  ref={(el) => {
+                    shadowRefs.current[idx] = el;
+                  }}
+                  aria-hidden="true"
+                  className={`mt-2 h-4 w-[70%] rounded-full ${isTaken ? 'opacity-30' : ''}`}
+                  style={{
+                    background:
+                      'radial-gradient(ellipse at center, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.09) 42%, rgba(0, 0, 0, 0.02) 68%, transparent 80%)',
+                  }}
+                />
+              </div>
             </div>
           );
         })}
+        </div>
+
+      {/* Soft bottom white overlay veil dissolving cleanly as outfits rise out of the studio floor */}
+        {!entranceSettled && (
+          <div
+            key={`veil-${enterCycle}`}
+            aria-hidden="true"
+            style={{
+              background:
+                'linear-gradient(to top, #FFFFFF 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0.42) 62%, rgba(255, 255, 255, 0) 100%)',
+              opacity: hasEntered ? 0 : 1,
+              transition: hasEntered ? 'opacity 1.65s cubic-bezier(0.22, 1, 0.36, 1)' : 'none',
+            }}
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[44%] z-[60]"
+          />
+        )}
       </div>
 
-      {/* Price Only Below Carousel + Dots */}
+      {/* Price Below Carousel + Dots */}
       {activeShoe && (
-        <div className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] mt-4 flex flex-col items-center gap-4">
-          <p className="text-lg sm:text-xl font-semibold tabular-nums text-[#1F2937]">
-            {formatMoney(activeShoe.price, currency)}
-          </p>
+        <div
+          style={{
+            opacity: hasEntered ? 1 : 0,
+            transform: hasEntered ? 'translate3d(0, 0, 0)' : 'translate3d(0, 16px, 0)',
+            transition: hasEntered
+              ? 'opacity 760ms cubic-bezier(0.22, 1, 0.36, 1) 480ms, transform 1080ms cubic-bezier(0.22, 1, 0.36, 1) 480ms'
+              : 'none',
+          }}
+          className="relative z-10 mx-auto w-full max-w-[1440px] px-4 md:px-[24px] mt-4 flex flex-col items-center gap-4"
+        >
+          <div className="flex items-baseline gap-2.5 tabular-nums">
+            <p className="text-lg sm:text-xl font-semibold text-[#1F2937]">
+              {formatMoney(activeEffectivePrice, currency)}
+            </p>
+            {activeHasSale && (
+              <p className="text-sm text-[#6B7280] line-through">
+                {formatMoney(activeRegularPrice, currency)}
+              </p>
+            )}
+          </div>
 
           {total > 1 && (
             <div className="flex items-center justify-center gap-2" data-no-drag="true">
@@ -801,11 +1316,10 @@ export function ShoeShowcase3D({
                   type="button"
                   aria-label={`View ${s.name}`}
                   onClick={() => goToIndex(idx)}
-                  style={{ transform: idx === activeIndex ? 'scaleX(1)' : 'scaleX(0.32)' }}
-                  className={`h-1.5 w-7 rounded-full transition-transform transition-opacity duration-300 cursor-pointer ${
+                  className={`h-1.5 rounded-full transition-[transform,opacity,background-color] duration-300 cursor-pointer ${
                     idx === activeIndex
-                      ? 'bg-[#1F2937] opacity-100'
-                      : 'bg-[#9CA3AF] opacity-45 hover:opacity-80'
+                      ? 'w-7 bg-[#1F2937]'
+                      : 'w-2 bg-[#D1D5DB] hover:bg-[#6B7280]'
                   }`}
                 />
               ))}
@@ -814,11 +1328,11 @@ export function ShoeShowcase3D({
         </div>
       )}
 
-      {/* Shared Light Slide-In Details Drawer (matches clothing showcase drawer) */}
+      {/* Dynamic Product Details Slide-In Drawer */}
       <DetailDrawerShell
         open={Boolean(detailsOpen && activeShoe)}
         onClose={() => setDetailsOpen(false)}
-        eyebrow="Footwear Collection Details"
+        eyebrow={activeShoe?.productType ? `${activeShoe.productType} Details` : 'Showcase Details'}
         title={activeShoe?.name || ''}
       >
         {activeShoe && (
@@ -828,84 +1342,229 @@ export function ShoeShowcase3D({
               src={failedImages[activeShoe.id] ? '' : activeShoe.image}
               alt={activeShoe.name}
               shadowFilter={isKnownTransparentCutoutUrl(activeShoe.image) ? SHOE_DROP_SHADOW : 'none'}
-              surfaceClassName="border-[#E2E4E8] bg-[#EFEFF2]"
+              surfaceClassName="border-0 bg-transparent"
               paddingClassName="p-6 sm:p-8"
               imgClassName="mix-blend-multiply"
-              containerClassName="h-[240px] sm:h-[270px] max-w-[300px]"
+              containerClassName="h-[240px] sm:h-[270px] max-w-[400px]"
             />
 
-            {/* Price */}
-            <div className="flex items-baseline justify-between gap-4 border-b border-[#E8E8E8] pb-4">
-              <span className="text-2xl font-semibold tabular-nums text-[#1F2937]">
-                {formatMoney(activeShoe.price, currency)}
-              </span>
+            {/* Price, Ratings (directly under price) & Fabric/Material */}
+            <div className="space-y-2 border-b border-[#E8E8E8] pb-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div className="flex items-baseline gap-3 tabular-nums">
+                  <span className="text-2xl font-semibold text-[#1F2937]">
+                    {formatMoney(activeEffectivePrice, currency)}
+                  </span>
+                  {activeHasSale && (
+                    <span className="text-sm text-[#6B7280] line-through">
+                      {formatMoney(activeRegularPrice, currency)}
+                    </span>
+                  )}
+                </div>
+                {(activeShoe.fabric || activeShoe.tagline) && (
+                  <span className="text-[11px] uppercase tracking-[0.14em] text-[#6B7280]">
+                    {activeShoe.fabric || activeShoe.tagline}
+                  </span>
+                )}
+              </div>
+              <ProductStarRating
+                productKey={`shoe:${activeShoe.id}`}
+                numericProductId={activeShoe.productId}
+                customerId={customer?.id ?? null}
+              />
             </div>
 
-            {/* Sizes (EU) */}
-            <div className="space-y-2">
-              <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
-                Select Size (EU) · {selectedSize}
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {activeShoe.sizes.map((size) => {
-                  const active = selectedSize === size;
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setSelectedSize(size)}
-                      className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold tabular-nums border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'border-[#1F2937] bg-[#1F2937] text-white'
-                          : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  );
-                })}
+            {/* Dynamic Sizes (shoes OR clothes OR custom) */}
+            {activeOptions.sizes.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    {activeOptions.isFootwearSizing ? 'Select Size (EU)' : 'Select Size'}
+                    {selectedSize ? ` · ${formatShowcaseSize(selectedSize, activeOptions.isFootwearSizing)}` : ''}
+                  </span>
+                  {optionPrompt && !selectedSize && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeOptions.sizes.map((size) => {
+                    const active = selectedSize === size;
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSize(size);
+                          if (activeOptions.colors.length === 0 || selectedColor) setOptionPrompt(false);
+                        }}
+                        className={`min-w-[50px] min-h-[44px] rounded-lg px-3.5 py-2 text-xs font-semibold tabular-nums border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : optionPrompt && !selectedSize
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Dynamic Colors */}
+            {activeOptions.colors.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="uppercase tracking-[0.14em] text-[#6B7280]">
+                    Select Color{selectedColor ? ` · ${selectedColor}` : ''}
+                  </span>
+                  {optionPrompt && !selectedColor && (
+                    <span className="text-[#DC2626] font-medium">{MISSING_OPTIONS_MESSAGE}</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeOptions.colors.map((colorName) => {
+                    const active = selectedColor === colorName;
+                    const swatch = resolveColorSwatch(colorName);
+                    const light = isLightSwatch(swatch);
+                    return (
+                      <button
+                        key={colorName}
+                        type="button"
+                        onClick={() => {
+                          setSelectedColor(colorName);
+                          if (activeOptions.sizes.length === 0 || selectedSize) setOptionPrompt(false);
+                        }}
+                        className={`min-h-[42px] rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-2 cursor-pointer ${
+                          active
+                            ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                            : optionPrompt && !selectedColor
+                            ? 'border-[#DC2626] bg-white text-[#1F2937]'
+                            : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                        }`}
+                      >
+                        {swatch && (
+                          <span
+                            className={`h-3.5 w-3.5 rounded-full shrink-0 border ${
+                              active ? 'border-white/70' : light ? 'border-[#9CA3AF]' : 'border-black/15'
+                            }`}
+                            style={{ backgroundColor: swatch }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{colorName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Any Extra Product Options */}
+            {activeOptions.extraOptions.map((opt) => {
+              const selectedVal = extraSelections[opt.name] || '';
+              return (
+                <div key={opt.name} className="space-y-2">
+                  <span className="block text-xs uppercase tracking-[0.14em] text-[#6B7280]">
+                    Select {opt.name}{selectedVal ? ` · ${selectedVal}` : ''}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {opt.values.map((val) => {
+                      const active = selectedVal === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setExtraSelections((prev) => ({ ...prev, [opt.name]: val }))}
+                          className={`min-w-[50px] min-h-[42px] rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'border-[#1F2937] bg-[#1F2937] text-white'
+                              : 'border-[#E8E8E8] bg-white text-[#1F2937] hover:border-[#1F2937]'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
 
             {/* Action Buttons: compact Buy Now + Add to Cart side by side, WhatsApp underneath */}
             <div className="border-t border-[#E8E8E8] pt-4 space-y-2.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
+                  disabled={Boolean(bagSnapshot)}
                   onClick={handleBuyNow}
-                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-white hover:bg-[#374151] hover:border-[#374151] transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-white hover:bg-[#374151] hover:border-[#374151] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Buy Now
+                  {bagSnapshot ? 'Packing...' : 'Buy Now'}
                 </button>
 
                 <button
                   type="button"
+                  disabled={Boolean(bagSnapshot)}
                   onClick={handleAddToCart}
-                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-white px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#1F2937] hover:bg-[#F7F7F8] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] rounded-lg border border-[#1F2937] bg-white px-3 py-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] text-[#1F2937] hover:bg-[#F7F7F8] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                   <span>Add to Cart</span>
                 </button>
               </div>
 
+              {optionPrompt && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626] text-center">
+                  {MISSING_OPTIONS_MESSAGE}
+                </p>
+              )}
+
               <a
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (!validateShoeSelection()) {
+                    e.preventDefault();
+                  }
+                }}
                 className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-2 border border-[#E8E8E8] bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] hover:border-[#D1D5DB] transition-colors"
               >
                 <MessageCircle className="h-4 w-4 text-[#15803D]" />
                 <span>Order on WhatsApp</span>
               </a>
             </div>
+
+            {/* Description (below action buttons) */}
+            {activeShoe.description && activeShoe.description.trim() && (
+              <p className="border-t border-[#E8E8E8] pt-4 text-xs leading-relaxed text-[#4B5563]">
+                {activeShoe.description}
+              </p>
+            )}
           </>
         )}
       </DetailDrawerShell>
+
+      <BagDropAnimationOverlay snapshot={bagSnapshot} />
 
       {/* In-Page Shopify-Style Checkout & Billing Dashboard */}
       <ShopifyCheckoutModal
         open={Boolean(checkoutItem)}
         item={checkoutItem}
+        onOrderPlaced={() => {
+          pendingTakenRef.current = null;
+        }}
+        onCancel={() => {
+          const pending = pendingTakenRef.current;
+          pendingTakenRef.current = null;
+          if (pending) {
+            releaseItemTaken(pending.takenKey);
+            removeFromCart(pending.variantId);
+          }
+        }}
         onClose={() => setCheckoutItem(null)}
       />
     </section>

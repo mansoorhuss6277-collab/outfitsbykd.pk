@@ -13,7 +13,12 @@ function findSeedProduct(slug: string) {
 }
 
 export const onRequestGet = withErrorHandling(async (ctx: PagesContext<{ slug: string }>) => {
-  const slug = String(ctx.params.slug || '').trim();
+  let slug = String(ctx.params.slug || '').trim();
+  try {
+    slug = decodeURIComponent(slug).trim();
+  } catch {
+    // Keep raw slug if malformed percent-encoding
+  }
   if (!slug) return errorJson('Product slug is required.', 400, ctx.request);
 
   if (!isSupabaseConfigured(ctx.env)) {
@@ -39,20 +44,23 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext<{ slug: s
       db.from('products').select('*').eq('status', 'active').is('deleted_at', null).neq('id', row.id).order('id', { ascending: false }).limit(4),
     ]);
     const rawReviews = !reviewsRes.error && Array.isArray(reviewsRes.data) ? reviewsRes.data : [];
-    const reviews = rawReviews.map((r: any) => ({
-      ...r,
-      photos: safeJsonParse<string[]>(r.photos, []),
-    }));
-    const count = reviews.length;
+    const writtenReviews = rawReviews
+      .filter((r: any) => !String(r?.title || '').startsWith('[rating:'))
+      .map((r: any) => ({
+        ...r,
+        photos: safeJsonParse<string[]>(r.photos, []),
+      }));
+    const count = rawReviews.length;
     const avg =
       count > 0
-        ? Math.round((reviews.reduce((s: number, r: any) => s + Number(r.rating || 0), 0) / count) * 10) / 10
+        ? Math.round((rawReviews.reduce((s: number, r: any) => s + Number(r.rating || 0), 0) / count) * 10) / 10
         : 0;
     const breakdown = [5, 4, 3, 2, 1].map((rating) => ({
       star: rating,
       rating,
-      count: reviews.filter((r: any) => Number(r.rating) === rating).length,
+      count: writtenReviews.filter((r: any) => Number(r.rating) === rating).length,
     }));
+    const reviews = writtenReviews;
 
     const relatedRows = !relatedRes.error && Array.isArray(relatedRes.data) ? relatedRes.data : [];
     const related = relatedRows.length > 0 ? await hydrateProducts(ctx.env, relatedRows) : [];

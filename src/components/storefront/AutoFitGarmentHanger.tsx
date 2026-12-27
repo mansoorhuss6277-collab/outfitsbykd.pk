@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Hanger } from './Hanger';
+import { buildImageSrcSet } from '../../utils/imageOptimize';
 import {
   computeHangerFit,
   measureGarmentAlpha,
   type HangerFitResult,
 } from './hangerAutoFit';
-import { buildImageSrcSet } from '../../utils/imageOptimize';
 
 interface AutoFitGarmentFaceProps {
   productId: string;
@@ -156,7 +156,7 @@ export const AutoFitGarmentFace = React.memo(function AutoFitGarmentFace({
         <img
           src={src}
           srcSet={buildImageSrcSet(src)}
-          sizes="(max-width: 639px) 180px, (max-width: 1023px) 220px, 260px"
+          sizes={`${cardWidth}px`}
           alt={`${name} ${view} view`}
           width={cardWidth}
           height={cardHeight}
@@ -169,10 +169,10 @@ export const AutoFitGarmentFace = React.memo(function AutoFitGarmentFace({
             onImageLoad?.();
           }}
           style={{
-            filter: dropShadow || undefined,
+            filter: dropShadow,
             transform: `translate3d(${shiftX}px, 0, 0)`,
           }}
-          className={`relative z-[1] h-full w-full object-contain select-none pointer-events-none ${dropShadow ? '' : 'cutout-shadow'}`}
+          className="relative z-[1] h-full w-full object-contain select-none pointer-events-none"
         />
       )}
 

@@ -1,18 +1,41 @@
+import {
+  handleAiCancel,
+  handleAiChat,
+  handleAiConfirm,
+  handleAiRollback,
+  isAiConfigured,
+} from '../../_lib/aiEditor';
 import { hashPassword, recordAudit, requireStaff, signToken, verifyPassword, verifySecretEqual } from '../../_lib/auth';
 import {
+  extractProductColors,
+  extractProductSizes,
+  generateShowcaseKey,
   getAllSettings,
   hydrateProducts,
   INTERNAL_SECTION_TYPES,
-  isDistinctImageUrl,
-  loadProductSideFallbackMap,
+  loadLinkedShowcaseProducts,
   loadShowcaseConfig,
   loadShowcaseSideMap,
   resolveShowcaseSideImage,
+  safeShowcaseInsert,
+  safeShowcaseUpdate,
   saveFooterBrandMeta,
   saveShowcaseConfig,
   saveShowcaseSideMap,
+  selectShowcaseItems,
 } from '../../_lib/catalog';
-import { buildClearCookie, buildSetCookie, corsHeaders, errorJson, HttpError, json, readJsonBody, safeJsonParse, slugify, withErrorHandling } from '../../_lib/http';
+import { getEmailProviderStatus, sendMemberInvitationEmail } from '../../_lib/email';
+import {
+  buildAcceptInviteUrl,
+  computeEffectiveInviteStatus,
+  generateInviteToken,
+  generateUnusablePasswordPlaceholder,
+  hashInviteToken,
+  INVITE_TTL_MS,
+  isInvitationTableMissingError,
+  type StaffInvitationRow,
+} from '../../_lib/invitations';
+import { buildClearCookie, buildSetCookie, corsHeaders, errorJson, json, readJsonBody, safeJsonParse, slugify, withErrorHandling } from '../../_lib/http';
 import {
   deleteStorageObject,
   getSupabaseAdmin,
@@ -37,7 +60,7 @@ import {
   SEED_SHOWCASE_DRESSES,
 } from '../../_lib/seed';
 
-const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 500 * 1024;
 const ALLOWED_MIME = new Map<string, string>([
   ['image/jpeg', 'jpg'],
   ['image/jpg', 'jpg'],
@@ -534,39 +557,434 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     );
   }
 
-  // --- Staff Management (owner only) ---
+  // --- Staff Management & Member Invitations (owner only) ---
+  const logInvitationEmailEvent = async (
+    recipient: string,
+    subject: string,
+    status: 'sent' | 'failed',
+    provider: string,
+    errorMsg = ''
+  ) => {
+    try {
+      await db.from('email_logs').insert({
+        recipient,
+        subject,
+        template: 'staff_invitation',
+        status: status === 'sent' ? 'sent' : 'failed',
+        error_message: errorMsg || `provider:${provider}`,
+      });
+    } catch {
+      // Non-blocking audit log (keeps invite flow working even if email_logs schema differs)
+    }
+  };
+
   if (sub === 'staff' && method === 'POST') {
     if (staff.role !== 'owner') {
-      return errorJson('Only store owners can add staff accounts.', 403, ctx.request);
+      return errorJson('Only store owners can add or invite team members.', 403, ctx.request);
     }
-    const body = await readJsonBody<{ name?: string; email?: string; password?: string; role?: string }>(ctx.request);
+    const body = await readJsonBody<{
+      name?: string;
+      email?: string;
+      password?: string;
+      role?: string;
+      sendInvite?: boolean;
+    }>(ctx.request);
     const name = String(body.name || '').trim();
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const role = ALLOWED_STAFF_ROLES.has(String(body.role || '')) ? String(body.role) : 'staff';
-    if (!name || !email || !email.includes('@')) {
-      return errorJson('Valid name and email are required.', 400, ctx.request);
+    const role = (ALLOWED_STAFF_ROLES.has(String(body.role || '')) ? String(body.role) : 'staff') as
+      | 'owner'
+      | 'manager'
+      | 'staff';
+    const permissions = role === 'owner' ? ['*'] : [];
+    const wantsInviteEmail = body.sendInvite !== false && !password;
+
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return errorJson('Please enter a valid name and email address.', 400, ctx.request);
     }
-    if (password.length < 8) {
+    if (!wantsInviteEmail && password.length < 8) {
       return errorJson('Password must be at least 8 characters.', 400, ctx.request);
     }
-    const passwordHash = await hashPassword(password);
-    const created = await must<any>(
+
+    // Prevent duplicate members or duplicate pending invitations
+    const [{ data: existingStaff }, { data: existingInvite, error: existingInviteErr }] = await Promise.all([
+      db.from('staff_users').select('id, email, is_active').ilike('email', email).maybeSingle(),
+      db.from('staff_invitations').select('id, status, expires_at').ilike('email', email).maybeSingle(),
+    ]);
+
+    if (wantsInviteEmail && existingInviteErr && isInvitationTableMissingError(existingInviteErr)) {
+      return errorJson(
+        'Database setup required: please run supabase_invitations_migration.sql in your Supabase SQL Editor to enable invitation emails and tracking.',
+        503,
+        ctx.request
+      );
+    }
+
+    if (existingStaff?.id && existingStaff.is_active) {
+      return errorJson('A team member with this email address already exists.', 409, ctx.request);
+    }
+    if (existingInvite?.id && existingInvite.status !== 'accepted') {
+      return errorJson(
+        'An invitation already exists for this email. Use the Resend Invitation button in the list below.',
+        409,
+        ctx.request
+      );
+    }
+    if (existingStaff?.id && !existingStaff.is_active) {
+      return errorJson(
+        'This email is already added as an inactive/pending member. Use Resend Invitation to send a new link.',
+        409,
+        ctx.request
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // Direct password creation mode (legacy fallback when owner explicitly supplies a password)
+    if (!wantsInviteEmail) {
+      const passwordHash = await hashPassword(password);
+      const created = await must<any>(
+        db
+          .from('staff_users')
+          .insert({
+            name,
+            email,
+            password_hash: passwordHash,
+            role,
+            permissions: JSON.stringify(permissions),
+            is_active: 1,
+          })
+          .select('id, name, email, role, is_active, created_at')
+          .single()
+      );
+      if (!existingInviteErr) {
+        await db.from('staff_invitations').insert({
+          staff_id: created.id,
+          name,
+          email,
+          role,
+          permissions: JSON.stringify(permissions),
+          token_hash: null,
+          status: 'accepted',
+          delivery_provider: 'direct',
+          last_error: '',
+          invited_by_email: staff.email,
+          attempts: 0,
+          expires_at: nowIso,
+          accepted_at: nowIso,
+        });
+      }
+      await recordAudit(ctx.env, staff, 'create_staff', 'staff', created.id, email);
+      return json(
+        {
+          ok: true,
+          emailSent: false,
+          status: 'accepted',
+          staff: { ...created, invitation_status: 'accepted' },
+        },
+        201,
+        {},
+        ctx.request
+      );
+    }
+
+    // Standard Invitation Email mode: inactive member + SHA-256 hashed single-use token + real email delivery
+    const placeholderHash = await hashPassword(generateUnusablePasswordPlaceholder());
+    const createdStaff = await must<any>(
       db
         .from('staff_users')
         .insert({
           name,
           email,
-          password_hash: passwordHash,
+          password_hash: placeholderHash,
           role,
-          permissions: JSON.stringify(role === 'owner' ? ['*'] : []),
-          is_active: 1,
+          permissions: JSON.stringify(permissions),
+          is_active: 0,
         })
         .select('id, name, email, role, is_active, created_at')
         .single()
     );
-    await recordAudit(ctx.env, staff, 'create_staff', 'staff', created.id, email);
-    return json({ ok: true, staff: created }, 201, {}, ctx.request);
+
+    const rawToken = generateInviteToken();
+    const tokenHash = await hashInviteToken(rawToken);
+    const expiresAtIso = new Date(Date.now() + INVITE_TTL_MS).toISOString();
+    const inviteUrl = buildAcceptInviteUrl(ctx.request, ctx.env, rawToken);
+
+    const { data: createdInvite, error: inviteInsErr } = await db
+      .from('staff_invitations')
+      .insert({
+        staff_id: createdStaff.id,
+        name,
+        email,
+        role,
+        permissions: JSON.stringify(permissions),
+        token_hash: tokenHash,
+        status: 'pending',
+        delivery_provider: 'none',
+        last_error: '',
+        invited_by_email: staff.email,
+        attempts: 1,
+        expires_at: expiresAtIso,
+      })
+      .select('id, status, expires_at, attempts')
+      .single();
+
+    if (inviteInsErr) {
+      await db.from('staff_users').delete().eq('id', createdStaff.id);
+      if (isInvitationTableMissingError(inviteInsErr)) {
+        return errorJson(
+          'Database setup required: please run supabase_invitations_migration.sql in your Supabase SQL Editor.',
+          503,
+          ctx.request
+        );
+      }
+      return errorJson(inviteInsErr.message, 500, ctx.request);
+    }
+
+    const storeSettings = await getAllSettings(ctx.env).catch(() => ({} as Record<string, any>));
+    const storeName = String(storeSettings?.store_name || 'Outfits By KD').trim();
+    const sendResult = await sendMemberInvitationEmail(ctx.env, {
+      to: email,
+      recipientName: name,
+      role,
+      inviterName: staff.name || 'Store Owner',
+      storeName,
+      inviteUrl,
+      expiresAtIso,
+    });
+
+    const finalStatus = sendResult.ok ? 'sent' : 'failed';
+    const sentAt = sendResult.ok ? new Date().toISOString() : null;
+    await db
+      .from('staff_invitations')
+      .update({
+        status: finalStatus,
+        delivery_provider: sendResult.provider,
+        last_error: sendResult.ok ? '' : String(sendResult.error || 'Email delivery failed.'),
+        sent_at: sentAt,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', createdInvite.id);
+
+    await logInvitationEmailEvent(
+      email,
+      `You're invited to join ${storeName} Admin`,
+      finalStatus,
+      sendResult.provider,
+      sendResult.error || ''
+    );
+    await recordAudit(
+      ctx.env,
+      staff,
+      sendResult.ok ? 'invite_staff_sent' : 'invite_staff_failed',
+      'staff',
+      createdStaff.id,
+      sendResult.ok ? `${email} via ${sendResult.provider}` : `${email} — ${sendResult.error || 'delivery failed'}`
+    );
+
+    return json(
+      {
+        ok: true,
+        emailSent: sendResult.ok,
+        status: finalStatus,
+        provider: sendResult.provider,
+        error: sendResult.ok ? null : sendResult.error || 'Email could not be delivered.',
+        usedSupabaseLink: Boolean(sendResult.usedSupabaseLink),
+        inviteUrl: sendResult.ok ? undefined : inviteUrl,
+        staff: {
+          ...createdStaff,
+          invitation_status: finalStatus,
+          invitation_provider: sendResult.provider,
+          invitation_error: sendResult.ok ? '' : sendResult.error || '',
+          invitation_expires_at: expiresAtIso,
+          invitation_sent_at: sentAt,
+          invitation_attempts: 1,
+        },
+      },
+      sendResult.ok ? 201 : 200,
+      {},
+      ctx.request
+    );
+  }
+
+  const resendInviteMatch = sub.match(/^staff\/(\d+)\/resend-invite$/);
+  if (resendInviteMatch && method === 'POST') {
+    if (staff.role !== 'owner') {
+      return errorJson('Only store owners can resend member invitations.', 403, ctx.request);
+    }
+    const targetStaffId = Number(resendInviteMatch[1]);
+    const { data: targetStaff, error: staffErr } = await db
+      .from('staff_users')
+      .select('id, name, email, role, permissions, is_active')
+      .eq('id', targetStaffId)
+      .maybeSingle();
+    if (staffErr) return errorJson(staffErr.message, 500, ctx.request);
+    if (!targetStaff) return errorJson('Team member not found.', 404, ctx.request);
+
+    const targetEmail = String(targetStaff.email).trim().toLowerCase();
+    let { data: existingInv, error: invErr } = await db
+      .from('staff_invitations')
+      .select('*')
+      .eq('staff_id', targetStaffId)
+      .maybeSingle();
+
+    if (invErr && isInvitationTableMissingError(invErr)) {
+      return errorJson(
+        'Database setup required: please run supabase_invitations_migration.sql in your Supabase SQL Editor.',
+        503,
+        ctx.request
+      );
+    }
+    if (invErr) return errorJson(invErr.message, 500, ctx.request);
+
+    if (!existingInv && targetEmail) {
+      const byEmail = await db
+        .from('staff_invitations')
+        .select('*')
+        .ilike('email', targetEmail)
+        .maybeSingle();
+      if (byEmail.error) return errorJson(byEmail.error.message, 500, ctx.request);
+      existingInv = byEmail.data;
+    }
+
+    if (targetStaff.is_active === 1 || existingInv?.status === 'accepted') {
+      return errorJson('This member has already accepted their invitation and is active.', 409, ctx.request);
+    }
+
+    const email = String(targetStaff.email).trim().toLowerCase();
+    const role = (ALLOWED_STAFF_ROLES.has(String(targetStaff.role)) ? String(targetStaff.role) : 'staff') as
+      | 'owner'
+      | 'manager'
+      | 'staff';
+    const rawToken = generateInviteToken();
+    const tokenHash = await hashInviteToken(rawToken);
+    const expiresAtIso = new Date(Date.now() + INVITE_TTL_MS).toISOString();
+    const inviteUrl = buildAcceptInviteUrl(ctx.request, ctx.env, rawToken);
+    const nextAttempts = Number(existingInv?.attempts || 0) + 1;
+    const nowIso = new Date().toISOString();
+
+    let inviteId = existingInv?.id;
+    if (inviteId) {
+      await mustExec(
+        db
+          .from('staff_invitations')
+          .update({
+            staff_id: targetStaffId,
+            name: targetStaff.name,
+            role,
+            token_hash: tokenHash,
+            status: 'pending',
+            last_error: '',
+            invited_by_email: staff.email,
+            attempts: nextAttempts,
+            expires_at: expiresAtIso,
+            updated_at: nowIso,
+          })
+          .eq('id', inviteId)
+      );
+    } else {
+      const inserted = await must<any>(
+        db
+          .from('staff_invitations')
+          .insert({
+            staff_id: targetStaffId,
+            name: targetStaff.name,
+            email,
+            role,
+            permissions: String(targetStaff.permissions || JSON.stringify(role === 'owner' ? ['*'] : [])),
+            token_hash: tokenHash,
+            status: 'pending',
+            delivery_provider: 'none',
+            last_error: '',
+            invited_by_email: staff.email,
+            attempts: nextAttempts,
+            expires_at: expiresAtIso,
+          })
+          .select('id')
+          .single()
+      );
+      inviteId = inserted.id;
+    }
+
+    const storeSettings = await getAllSettings(ctx.env).catch(() => ({} as Record<string, any>));
+    const storeName = String(storeSettings?.store_name || 'Outfits By KD').trim();
+    const sendResult = await sendMemberInvitationEmail(ctx.env, {
+      to: email,
+      recipientName: String(targetStaff.name || 'Team Member'),
+      role,
+      inviterName: staff.name || 'Store Owner',
+      storeName,
+      inviteUrl,
+      expiresAtIso,
+    });
+
+    const finalStatus = sendResult.ok ? 'sent' : 'failed';
+    const sentAt = sendResult.ok ? new Date().toISOString() : null;
+    await db
+      .from('staff_invitations')
+      .update({
+        status: finalStatus,
+        delivery_provider: sendResult.provider,
+        last_error: sendResult.ok ? '' : String(sendResult.error || 'Email delivery failed.'),
+        sent_at: sentAt,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', inviteId);
+
+    await logInvitationEmailEvent(
+      email,
+      `Reminder: You're invited to join ${storeName} Admin`,
+      finalStatus,
+      sendResult.provider,
+      sendResult.error || ''
+    );
+    await recordAudit(
+      ctx.env,
+      staff,
+      sendResult.ok ? 'resend_staff_invite_sent' : 'resend_staff_invite_failed',
+      'staff',
+      targetStaffId,
+      sendResult.ok ? `${email} (attempt ${nextAttempts}) via ${sendResult.provider}` : `${email} — ${sendResult.error || 'failed'}`
+    );
+
+    return json(
+      {
+        ok: true,
+        emailSent: sendResult.ok,
+        status: finalStatus,
+        provider: sendResult.provider,
+        error: sendResult.ok ? null : sendResult.error || 'Email could not be delivered.',
+        usedSupabaseLink: Boolean(sendResult.usedSupabaseLink),
+        inviteUrl: sendResult.ok ? undefined : inviteUrl,
+        attempts: nextAttempts,
+        expires_at: expiresAtIso,
+        sent_at: sentAt,
+      },
+      200,
+      {},
+      ctx.request
+    );
+  }
+
+  const revokeInviteMatch = sub.match(/^staff\/(\d+)\/invite$/);
+  if (revokeInviteMatch && method === 'DELETE') {
+    if (staff.role !== 'owner') {
+      return errorJson('Only store owners can revoke invitations.', 403, ctx.request);
+    }
+    const targetStaffId = Number(revokeInviteMatch[1]);
+    const { data: targetStaff } = await db
+      .from('staff_users')
+      .select('id, email, is_active')
+      .eq('id', targetStaffId)
+      .maybeSingle();
+    if (!targetStaff) return errorJson('Invitation not found.', 404, ctx.request);
+    if (targetStaff.is_active === 1) {
+      return errorJson('Cannot revoke an already accepted active team member.', 409, ctx.request);
+    }
+    await db.from('staff_invitations').delete().eq('staff_id', targetStaffId);
+    await db.from('staff_users').delete().eq('id', targetStaffId).eq('is_active', 0);
+    await recordAudit(ctx.env, staff, 'revoke_staff_invite', 'staff', targetStaffId, String(targetStaff.email));
+    return json({ ok: true }, 200, {}, ctx.request);
   }
 
   // --- Safe Idempotent Seed Endpoint ---
@@ -666,32 +1084,30 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     }
 
     if (!showCount) {
-      const showRows = SEED_SHOWCASE_DRESSES.map((d, idx) => ({
-        key: d.id,
-        title: d.name,
-        front_image: d.frontImage,
-        back_image: d.backImage || d.frontImage,
-        side_image: d.sideImage || '',
-        price: d.price,
-        sale_price: d.salePrice ?? null,
-        fabric: d.fabric,
-        sizes: JSON.stringify(d.sizes || ['S', 'M', 'L']),
-        description: d.description,
-        is_active: 1,
-        is_center: d.isDefaultCenter ? 1 : 0,
-        sort_order: idx + 1,
-      }));
-      let insShow = await db.from('showcase_items').insert(showRows).select('id');
-      if (insShow.error && /side_image/i.test(insShow.error.message || '')) {
-        insShow = await db.from('showcase_items').insert(showRows.map(({ side_image: _s, ...rest }) => rest)).select('id');
-      }
-      inserted.showcase_items = insShow.data?.length || 0;
+      let seededCount = 0;
       const seedSides: Record<string, string> = {};
-      for (const d of SEED_SHOWCASE_DRESSES) {
-        if (d.id && isDistinctImageUrl(d.sideImage, d.frontImage)) {
-          seedSides[d.id] = d.sideImage || '';
-        }
+      for (let idx = 0; idx < SEED_SHOWCASE_DRESSES.length; idx++) {
+        const d = SEED_SHOWCASE_DRESSES[idx];
+        const sideUrl = d.sideImage || d.backImage || d.frontImage || '';
+        const ins = await safeShowcaseInsert(db, {
+          key: d.id,
+          title: d.name,
+          front_image: d.frontImage,
+          side_image: sideUrl,
+          back_image: sideUrl,
+          price: d.price,
+          sale_price: d.salePrice ?? null,
+          fabric: d.fabric,
+          sizes: JSON.stringify(d.sizes || ['S', 'M', 'L']),
+          description: d.description,
+          is_active: 1,
+          is_center: d.isDefaultCenter ? 1 : 0,
+          sort_order: idx + 1,
+        });
+        if (!ins.error && ins.data) seededCount += 1;
+        if (d.id && sideUrl) seedSides[d.id] = sideUrl;
       }
+      inserted.showcase_items = seededCount;
       if (Object.keys(seedSides).length > 0) await saveShowcaseSideMap(ctx.env, seedSides);
     }
 
@@ -755,7 +1171,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       const folder = folderRaw.replace(/[^a-z0-9/_-]/g, '') || 'uploads';
 
       if (!(file instanceof File)) return errorJson('No file provided in form data.', 400, ctx.request);
-      if (file.size > MAX_UPLOAD_BYTES) return errorJson('File exceeds 6MB limit.', 400, ctx.request);
+      if (file.size > MAX_UPLOAD_BYTES) return errorJson('Image exceeds 500KB limit. Please compress or upload a smaller file.', 400, ctx.request);
 
       const ext = ALLOWED_MIME.get(file.type.toLowerCase());
       if (!ext) return errorJson('Only JPG, PNG, WebP, or AVIF images are allowed.', 400, ctx.request);
@@ -775,7 +1191,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     }
     const decoded = decodeDataUrl(body.dataUrl);
     if (!decoded) {
-      return errorJson('Invalid image data or file exceeds 6MB (allowed: JPG, PNG, WebP, AVIF).', 400, ctx.request);
+      return errorJson('Invalid image data or file exceeds 500KB limit (allowed: JPG, PNG, WebP, AVIF).', 400, ctx.request);
     }
     const folderRaw = String(body.folder || body.category || 'uploads').trim().toLowerCase();
     const folder = folderRaw.replace(/[^a-z0-9/_-]/g, '') || 'uploads';
@@ -796,7 +1212,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       const body = await readJsonBody<{ dataUrl?: string; slideId?: string; slideIndex?: number }>(ctx.request);
       if (!body.dataUrl) return errorJson('No banner image data provided.', 400, ctx.request);
       const decoded = decodeDataUrl(body.dataUrl);
-      if (!decoded) return errorJson('Invalid banner image or exceeds 6MB.', 400, ctx.request);
+      if (!decoded) return errorJson('Invalid banner image or exceeds 500KB limit.', 400, ctx.request);
 
       const slideIdx = Math.max(0, Number(body.slideIndex || 0));
       const objectPath = `hero/${slot}-${slideIdx}-${Date.now()}.${decoded.ext}`;
@@ -860,7 +1276,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
   // --- Dashboard ---
   if (sub === 'dashboard' && method === 'GET') {
     const url = new URL(ctx.request.url);
-    const range = (url.searchParams.get('range') || '30d').toLowerCase();
+    const range = (url.searchParams.get('range') || 'today').toLowerCase();
     const [rawOrders, products, variants, customers] = await Promise.all([
       safeRows<any>(db.from('orders').select('*').order('id', { ascending: false }).limit(200)),
       safeRows<any>(db.from('products').select('id, title, status, deleted_at, price, front_image').is('deleted_at', null)),
@@ -1001,6 +1417,21 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     return csvResponse(`outfitsbykd-products-${new Date().toISOString().slice(0, 10)}.csv`, headers, csvRows, ctx.request);
   }
 
+  async function ensureUniqueProductSlug(rawBase: string, excludeId?: number): Promise<string> {
+    const cleanBase = slugify(rawBase || 'product') || 'product';
+    let candidate = cleanBase;
+    for (let attempt = 1; attempt <= 50; attempt++) {
+      let query = db.from('products').select('id').eq('slug', candidate).limit(1);
+      if (excludeId !== undefined && Number.isFinite(excludeId)) {
+        query = query.neq('id', excludeId);
+      }
+      const existing = await must<any[]>(query);
+      if (!existing || existing.length === 0) return candidate;
+      candidate = `${cleanBase}-${attempt + 1}`;
+    }
+    return `${cleanBase}-${Date.now().toString(36)}`;
+  }
+
   if (sub === 'products' && method === 'GET') {
     const url = new URL(ctx.request.url);
     const showDeleted = url.searchParams.get('deleted') === '1';
@@ -1015,7 +1446,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const body = await readJsonBody<any>(ctx.request);
     const title = String(body.title || '').trim();
     if (!title) return errorJson('Product title is required.', 400, ctx.request);
-    const slug = `${slugify(body.slug || title)}-${Date.now().toString().slice(-4)}`;
+    const slug = await ensureUniqueProductSlug(String(body.slug || title));
 
     const variantsArr = Array.isArray(body.variants) ? body.variants : [];
     const imagesArr = Array.isArray(body.images) ? body.images : [];
@@ -1027,7 +1458,12 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
         ? Number(body.sale_price)
         : null;
     const totalStock = variantsArr.reduce((acc: number, v: any) => acc + Number(v.stock_quantity || 0), 0);
-    const sizeValues = Array.isArray(optionsArr[0]?.values) ? optionsArr[0].values : [];
+    const sizeOptionObj = optionsArr.find((op: any) => /\b(size|sizing|eu|uk|us)\b/i.test(String(op?.name || '')));
+    const sizeValues = Array.isArray(sizeOptionObj?.values)
+      ? sizeOptionObj.values
+      : Array.isArray(optionsArr[0]?.values) && !/\b(colou?r|shade|tone|finish)\b/i.test(String(optionsArr[0]?.name || ''))
+        ? optionsArr[0].values
+        : [];
     const status = ['draft', 'active', 'archived'].includes(String(body.status)) ? String(body.status) : 'active';
 
     const inserted = await must<any[]>(
@@ -1051,8 +1487,10 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
           sale_price: salePrice,
           sizes: sizeValues,
           stock: totalStock,
-          front_image: String(imagesArr[0]?.url || imagesArr[0] || body.front_image || ''),
-          back_image: String(body.side_image || body.back_image || imagesArr[1]?.url || ''),
+          front_image: String(imagesArr[0]?.url || imagesArr[0] || body.front_image || '').trim(),
+          back_image:
+            String(body.side_image || body.back_image || imagesArr[1]?.url || '').trim() ||
+            String(imagesArr[0]?.url || imagesArr[0] || body.front_image || '').trim(),
           show_in_showcase: body.show_in_showcase ? 1 : 0,
           fit_note: String(body.fit_note || ''),
           care_instructions: String(body.care_instructions || ''),
@@ -1098,6 +1536,31 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     }
 
     const [hydrated] = await hydrateProducts(ctx.env, [product]);
+    if (body.show_in_showcase) {
+      const front = String(product.front_image || imagesArr[0]?.url || imagesArr[0] || '').trim();
+      const side = String(body.side_image || body.back_image || product.back_image || imagesArr[1]?.url || front).trim() || front;
+      const existingCount = (await selectShowcaseItems(db, { onlyActive: false })).length;
+      const newKey = generateShowcaseKey(product.slug || product.title || 'look', false);
+      const ins = await safeShowcaseInsert(db, {
+        key: newKey,
+        product_id: product.id,
+        title: product.title,
+        front_image: front,
+        side_image: side,
+        back_image: side,
+        price: primaryPrice,
+        sale_price: salePrice,
+        fabric: String(product.fabric || ''),
+        sizes: JSON.stringify(sizeValues.length > 0 ? sizeValues : ['S', 'M', 'L']),
+        description: String(product.description || ''),
+        is_active: 1,
+        is_center: 0,
+        sort_order: existingCount,
+      });
+      if (!ins.error && side) {
+        await saveShowcaseSideMap(ctx.env, { [newKey]: side });
+      }
+    }
     await recordAudit(ctx.env, staff, 'create_product', 'product', product.id, title);
     return json({ ok: true, product: hydrated }, 201, {}, ctx.request);
   }
@@ -1110,13 +1573,14 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
 
     const suffix = Date.now().toString().slice(-4);
     const copyTitle = `${orig.title} (Copy)`;
+    const copySlug = await ensureUniqueProductSlug(`${slugify(orig.slug || orig.title)}-copy`);
     const inserted = await must<any[]>(
       db
         .from('products')
         .insert({
           title: copyTitle,
           name: copyTitle,
-          slug: `${slugify(orig.slug || orig.title)}-copy-${suffix}`,
+          slug: copySlug,
           description: orig.description || '',
           vendor: orig.vendor || 'Outfits By KD',
           product_type: orig.product_type || 'Apparel',
@@ -1132,7 +1596,7 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
           sizes: orig.sizes || [],
           stock: Number(orig.stock || 0),
           front_image: orig.front_image || '',
-          back_image: orig.back_image || '',
+          back_image: orig.back_image || orig.front_image || '',
           show_in_showcase: 0,
           fit_note: orig.fit_note || '',
           care_instructions: orig.care_instructions || '',
@@ -1186,9 +1650,19 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const pid = Number(parts[1]);
     if (method === 'PUT' || method === 'PATCH') {
       const body = await readJsonBody<any>(ctx.request);
+      const existingProduct = await mustMaybe<any>(
+        db.from('products').select('id, slug, title, description, fabric, price, sale_price, sizes, front_image, back_image, show_in_showcase').eq('id', pid).maybeSingle()
+      );
+      if (!existingProduct) return errorJson('Product not found.', 404, ctx.request);
+
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-      for (const k of ['title', 'slug', 'description', 'vendor', 'product_type', 'fabric', 'back_image', 'fit_note', 'care_instructions', 'image_fit']) {
+      for (const k of ['title', 'description', 'vendor', 'product_type', 'fabric', 'back_image', 'fit_note', 'care_instructions', 'image_fit']) {
         if (body[k] !== undefined) patch[k] = body[k];
+      }
+      // Permanent slug lock: only assign a unique slug if the existing row has none.
+      if (!String(existingProduct.slug || '').trim()) {
+        const seedTitle = String(body.slug || body.title || existingProduct.title || `product-${pid}`);
+        patch.slug = await ensureUniqueProductSlug(seedTitle, pid);
       }
       if (body.title !== undefined) patch.name = body.title;
       if (body.product_type !== undefined) patch.category = body.product_type;
@@ -1201,17 +1675,25 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       if (body.is_new !== undefined) patch.is_new = body.is_new ? 1 : 0;
       if (body.show_in_showcase !== undefined) patch.show_in_showcase = body.show_in_showcase ? 1 : 0;
 
-      if (body.side_image !== undefined || body.back_image !== undefined) {
-        patch.back_image = String(body.side_image ?? body.back_image ?? '');
-      }
       if (Array.isArray(body.images) && body.images.length > 0) {
-        patch.front_image = String(body.images[0]?.url || body.images[0] || '');
-        if (patch.back_image === undefined && body.images[1]) {
-          patch.back_image = String(body.images[1]?.url || body.images[1] || '');
-        }
+        patch.front_image = String(body.images[0]?.url || body.images[0] || '').trim();
       }
-      if (Array.isArray(body.options) && body.options[0]?.values) {
-        patch.sizes = Array.isArray(body.options[0].values) ? body.options[0].values : [];
+      const nextFrontForFallback = String(patch.front_image ?? existingProduct.front_image ?? '').trim();
+      if (body.side_image !== undefined || body.back_image !== undefined) {
+        const explicitSide = String(body.side_image ?? body.back_image ?? '').trim();
+        patch.back_image = explicitSide || nextFrontForFallback;
+      } else if (Array.isArray(body.images) && body.images.length > 1 && body.images[1]) {
+        patch.back_image = String(body.images[1]?.url || body.images[1] || '').trim() || nextFrontForFallback;
+      } else if (Array.isArray(body.images) && body.images.length === 1 && !String(existingProduct.back_image || '').trim()) {
+        patch.back_image = nextFrontForFallback;
+      }
+      if (Array.isArray(body.options)) {
+        const sizeOpt = body.options.find((op: any) => /\b(size|sizing|eu|uk|us)\b/i.test(String(op?.name || '')));
+        if (sizeOpt && Array.isArray(sizeOpt.values)) {
+          patch.sizes = sizeOpt.values;
+        } else if (body.options[0]?.values && !/\b(colou?r|shade|tone|finish)\b/i.test(String(body.options[0]?.name || ''))) {
+          patch.sizes = Array.isArray(body.options[0].values) ? body.options[0].values : [];
+        }
       }
       if (Array.isArray(body.variants) && body.variants.length > 0) {
         const v0 = body.variants[0];
@@ -1265,38 +1747,82 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
           );
         }
       }
-      // Keep any linked Showcase entries synced with updated Front & Side photos
-      if (patch.front_image !== undefined || patch.back_image !== undefined) {
-        const linkedItems = await safeRows<any>(
-          db.from('showcase_items').select('id, key, front_image, back_image').eq('product_id', pid)
-        );
-        if (linkedItems.length > 0) {
-          const sideUpdates: Record<string, string> = {};
-          const nowIso = new Date().toISOString();
-          for (const si of linkedItems) {
-            const nextFront = patch.front_image !== undefined ? String(patch.front_image) : String(si.front_image || '');
-            const rawNextSide = patch.back_image !== undefined ? String(patch.back_image || '').trim() : '';
-            const safeNextSide = isDistinctImageUrl(rawNextSide, nextFront) ? rawNextSide : '';
-            const updatePayload: Record<string, unknown> = {
-              front_image: nextFront,
-              back_image: nextFront,
-              updated_at: nowIso,
-            };
-            if (patch.back_image !== undefined) {
-              updatePayload.side_image = safeNextSide;
-            }
-            const updRes = await db.from('showcase_items').update(updatePayload).eq('id', si.id);
-            if (updRes.error && /side_image/i.test(updRes.error.message || '')) {
-              delete updatePayload.side_image;
-              await db.from('showcase_items').update(updatePayload).eq('id', si.id);
-            }
-            if (si.key && patch.back_image !== undefined) {
-              sideUpdates[String(si.key)] = safeNextSide;
-            }
+      // Keep linked Showcase entries in sync with Front/Side photos, metadata, and show_in_showcase toggle
+      const linkedItems = await selectShowcaseItems(db, { onlyActive: false }).then((rows) =>
+        rows.filter((r) => Number(r.product_id || 0) === pid)
+      );
+      const wantsShowcase =
+        body.show_in_showcase !== undefined ? Boolean(body.show_in_showcase) : Boolean(existingProduct.show_in_showcase);
+      const effectiveFront = String(patch.front_image ?? existingProduct.front_image ?? '').trim();
+      const effectiveSide = String(patch.back_image ?? existingProduct.back_image ?? effectiveFront).trim() || effectiveFront;
+
+      if (body.show_in_showcase !== undefined && !wantsShowcase && linkedItems.length > 0) {
+        const sideClears: Record<string, string> = {};
+        for (const si of linkedItems) {
+          await db.from('showcase_items').delete().eq('id', si.id);
+          if (si.key) sideClears[String(si.key)] = '';
+        }
+        if (Object.keys(sideClears).length > 0) {
+          await saveShowcaseSideMap(ctx.env, sideClears);
+        }
+      } else if (body.show_in_showcase !== undefined && wantsShowcase && linkedItems.length === 0) {
+        const existingCount = (await selectShowcaseItems(db, { onlyActive: false })).length;
+        const nextSizes = Array.isArray(patch.sizes)
+          ? patch.sizes
+          : Array.isArray(existingProduct.sizes) && existingProduct.sizes.length > 0
+            ? existingProduct.sizes
+            : ['S', 'M', 'L'];
+        const newKey = generateShowcaseKey(existingProduct.slug || String(patch.title || existingProduct.title || 'look'), false);
+        const ins = await safeShowcaseInsert(db, {
+          key: newKey,
+          product_id: pid,
+          title: String(patch.title ?? existingProduct.title ?? 'Untitled'),
+          front_image: effectiveFront,
+          side_image: effectiveSide,
+          back_image: effectiveSide,
+          price: Number(patch.price ?? existingProduct.price ?? 0),
+          sale_price: patch.sale_price !== undefined ? patch.sale_price : existingProduct.sale_price ?? null,
+          fabric: String(patch.fabric ?? existingProduct.fabric ?? ''),
+          sizes: JSON.stringify(nextSizes),
+          description: String(patch.description ?? existingProduct.description ?? ''),
+          is_active: 1,
+          is_center: 0,
+          sort_order: existingCount,
+        });
+        if (ins.error) {
+          return errorJson(ins.error.message, 500, ctx.request);
+        }
+        if (effectiveSide) {
+          await saveShowcaseSideMap(ctx.env, { [newKey]: effectiveSide });
+        }
+      } else if (linkedItems.length > 0 && (patch.front_image !== undefined || patch.back_image !== undefined || patch.title !== undefined || patch.price !== undefined || patch.sale_price !== undefined || patch.fabric !== undefined || patch.sizes !== undefined || patch.description !== undefined)) {
+        const sideUpdates: Record<string, string> = {};
+        const nowIso = new Date().toISOString();
+        for (const si of linkedItems) {
+          const nextFront = patch.front_image !== undefined ? String(patch.front_image || '').trim() : String(si.front_image || '').trim();
+          const nextSide =
+            patch.back_image !== undefined
+              ? String(patch.back_image || '').trim() || nextFront
+              : String(si.side_image || si.back_image || nextFront).trim() || nextFront;
+          const updatePayload: Record<string, any> = {
+            front_image: nextFront,
+            side_image: nextSide,
+            back_image: nextSide,
+            updated_at: nowIso,
+          };
+          if (patch.title !== undefined) updatePayload.title = String(patch.title);
+          if (patch.price !== undefined) updatePayload.price = Number(patch.price);
+          if (patch.sale_price !== undefined) updatePayload.sale_price = patch.sale_price;
+          if (patch.fabric !== undefined) updatePayload.fabric = String(patch.fabric || '');
+          if (patch.sizes !== undefined) updatePayload.sizes = JSON.stringify(Array.isArray(patch.sizes) ? patch.sizes : ['S', 'M', 'L']);
+          if (patch.description !== undefined) updatePayload.description = String(patch.description || '');
+          await safeShowcaseUpdate(db, Number(si.id), updatePayload);
+          if (si.key && nextSide) {
+            sideUpdates[String(si.key)] = nextSide;
           }
-          if (Object.keys(sideUpdates).length > 0) {
-            await saveShowcaseSideMap(ctx.env, sideUpdates);
-          }
+        }
+        if (Object.keys(sideUpdates).length > 0) {
+          await saveShowcaseSideMap(ctx.env, sideUpdates);
         }
       }
       await recordAudit(ctx.env, staff, 'update_product', 'product', pid);
@@ -1317,22 +1843,38 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
   }
 
   // --- Showcase Manager ---
-  const hydrateShowcaseItems = async (rows: any[], sideMap: Record<string, string>) => {
-    const prodFallbacks = await loadProductSideFallbackMap(ctx.env, rows, sideMap);
-    return rows.map((r) => ({
-      ...r,
-      sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']),
-      side_image: resolveShowcaseSideImage(r, sideMap, prodFallbacks[Number(r.product_id || 0)]),
-    }));
+  const formatAdminShowcaseRows = async (rows: any[], sideMap: Record<string, string>) => {
+    const linkedMap = await loadLinkedShowcaseProducts(ctx.env, rows);
+    return rows.map((r) => {
+      const side = resolveShowcaseSideImage(r, sideMap);
+      const linked = r.product_id ? linkedMap.get(Number(r.product_id)) : undefined;
+      const rowSizes = safeJsonParse<string[]>(r.sizes, []);
+      const liveSizes = linked ? extractProductSizes(linked) : [];
+      const sizes = liveSizes.length > 0 ? liveSizes : rowSizes;
+      const colors = linked ? extractProductColors(linked) : [];
+      return {
+        ...r,
+        title: linked?.title ? String(linked.title) : r.title,
+        product_type: linked?.product_type ? String(linked.product_type) : '',
+        fabric: linked?.fabric ? String(linked.fabric) : r.fabric || '',
+        description: linked?.description ? String(linked.description) : r.description || '',
+        sizes,
+        colors,
+        options: Array.isArray(linked?.options) ? linked.options : [],
+        variants: Array.isArray(linked?.variants) ? linked.variants : [],
+        side_image: side,
+        back_image: r.back_image && r.back_image !== r.front_image ? r.back_image : side,
+      };
+    });
   };
 
   if (sub === 'showcase' && method === 'GET') {
     const [rows, sideMap, config] = await Promise.all([
-      safeRows<any>(db.from('showcase_items').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true })),
+      selectShowcaseItems(db, { onlyActive: false }),
       loadShowcaseSideMap(ctx.env),
       loadShowcaseConfig(ctx.env),
     ]);
-    const items = await hydrateShowcaseItems(rows, sideMap);
+    const items = await formatAdminShowcaseRows(rows, sideMap);
     return json({ items, config }, 200, { 'Cache-Control': 'no-store' }, ctx.request);
   }
 
@@ -1348,10 +1890,14 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       rotateEyebrow: body.rotateEyebrow,
       rotateHeading: body.rotateHeading,
       rotateSubtitle: body.rotateSubtitle,
-      rotateEffectsEnabled: body.rotateEffectsEnabled,
+      rotateEffectsEnabled:
+        typeof body.rotateEffectsEnabled === 'boolean' ? body.rotateEffectsEnabled : undefined,
+      showDressShowcase: typeof body.showDressShowcase === 'boolean' ? body.showDressShowcase : undefined,
+      showShoeShowcase: typeof body.showShoeShowcase === 'boolean' ? body.showShoeShowcase : undefined,
+      showRotateShowcase: typeof body.showRotateShowcase === 'boolean' ? body.showRotateShowcase : undefined,
     });
     await recordAudit(ctx.env, staff, 'update_showcase_config', 'showcase', 'config');
-    return json({ ok: true, config }, 200, {}, ctx.request);
+    return json({ ok: true, config }, 200, { 'Cache-Control': 'no-store' }, ctx.request);
   }
 
   if (sub === 'showcase/add-product' && method === 'POST') {
@@ -1363,80 +1909,118 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     if (!prod) return errorJson('Product not found.', 404, ctx.request);
     const [hydrated] = await hydrateProducts(ctx.env, [prod]);
     const front = String(hydrated.images?.[0]?.url || prod.front_image || '').trim();
-    const candidateSides = [
-      String(prod.back_image || '').trim(),
-      ...((Array.isArray(hydrated.images) ? hydrated.images : []).slice(1).map((im: any) => String(im?.url || '').trim())),
-    ].filter(Boolean);
-    const side = candidateSides.find((u) => isDistinctImageUrl(u, front)) || '';
+    const sideCandidate = String(hydrated.side_image || prod.back_image || hydrated.images?.[1]?.url || '').trim();
+    const side = sideCandidate || front;
     const price = Number(hydrated.variants?.[0]?.compare_at_price || hydrated.variants?.[0]?.price || prod.price || 0);
     const salePrice = hydrated.variants?.[0]?.compare_at_price ? Number(hydrated.variants[0].price) : prod.sale_price ?? null;
-    const defaultSizes = section === 'shoe' ? ['39', '40', '41', '42', '43', '44'] : section === 'rotate' ? ['S', 'M', 'L', 'XL'] : ['S', 'M', 'L'];
-    const sizes = hydrated.options?.[0]?.values?.length ? hydrated.options[0].values : (Array.isArray(prod.sizes) && prod.sizes.length ? prod.sizes : defaultSizes);
-    const existingCount = (await safeRows<any>(db.from('showcase_items').select('id'))).length;
-    const baseSlug = slugify(prod.slug || prod.title || (section === 'shoe' ? 'shoe' : section === 'rotate' ? 'hoodie' : 'look'));
-    const keyPrefix = section === 'shoe' ? 'kd-shoe-' : section === 'rotate' ? 'kd-rotate-' : '';
+    const extractedSizes = extractProductSizes(hydrated);
+    const sizes = extractedSizes.length > 0 ? extractedSizes : [];
+    const existingAll = await selectShowcaseItems(db, { onlyActive: false });
+    const existingMatch = existingAll.find((r) => {
+      if (Number(r.product_id || 0) !== prod.id) return false;
+      const rk = String(r.key || '');
+      const isRowShoe = rk.startsWith('kd-shoe-');
+      const isRowRotate = rk.startsWith('kd-rotate-');
+      return section === 'shoe' ? isRowShoe : section === 'rotate' ? isRowRotate : !isRowShoe && !isRowRotate;
+    });
 
-    const newKey = `${keyPrefix}${baseSlug}-${Date.now().toString().slice(-4)}`;
-    const insertPayload: Record<string, unknown> = {
-      key: newKey,
-      product_id: prod.id,
-      title: prod.title,
-      front_image: front,
-      back_image: front,
-      side_image: side,
-      price,
-      sale_price: salePrice,
-      fabric: prod.fabric || (section === 'shoe' ? 'Handcrafted Leather' : ''),
-      sizes: JSON.stringify(sizes),
-      description: prod.description || '',
-      is_active: 1,
-      is_center: 0,
-      sort_order: existingCount,
-    };
-    const insRes = await db.from('showcase_items').insert(insertPayload);
-    if (insRes.error && /side_image/i.test(insRes.error.message || '')) {
-      delete insertPayload.side_image;
-      await mustExec(db.from('showcase_items').insert(insertPayload));
-    } else if (insRes.error) {
-      throw new HttpError(insRes.error.message, 500);
+    let activeKey = '';
+    if (existingMatch) {
+      activeKey = String(existingMatch.key || '');
+      const upd = await safeShowcaseUpdate(db, Number(existingMatch.id), {
+        title: prod.title,
+        front_image: front,
+        side_image: side,
+        back_image: side,
+        price,
+        sale_price: salePrice,
+        fabric: prod.fabric || '',
+        sizes: JSON.stringify(sizes),
+        description: prod.description || '',
+        is_active: 1,
+        updated_at: new Date().toISOString(),
+      });
+      if (upd.error) return errorJson(upd.error.message, 500, ctx.request);
+    } else {
+      activeKey = generateShowcaseKey(
+        prod.slug || prod.title || (section === 'shoe' ? 'shoe' : section === 'rotate' ? 'hoodie' : 'look'),
+        section === 'shoe' ? true : section === 'rotate' ? 'rotate' : false
+      );
+      const ins = await safeShowcaseInsert(db, {
+        key: activeKey,
+        product_id: prod.id,
+        title: prod.title,
+        front_image: front,
+        side_image: side,
+        back_image: side,
+        price,
+        sale_price: salePrice,
+        fabric: prod.fabric || '',
+        sizes: JSON.stringify(sizes),
+        description: prod.description || '',
+        is_active: 1,
+        is_center: 0,
+        sort_order: existingAll.length,
+      });
+      if (ins.error) return errorJson(ins.error.message, 500, ctx.request);
     }
-    if (side) {
-      await saveShowcaseSideMap(ctx.env, { [newKey]: side });
+
+    if (activeKey && side) {
+      await saveShowcaseSideMap(ctx.env, { [activeKey]: side });
     }
     await db.from('products').update({ show_in_showcase: 1 }).eq('id', prod.id);
     const [rows, sideMap, config] = await Promise.all([
-      safeRows<any>(db.from('showcase_items').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true })),
+      selectShowcaseItems(db, { onlyActive: false }),
       loadShowcaseSideMap(ctx.env),
       loadShowcaseConfig(ctx.env),
     ]);
-    return json(
-      {
-        ok: true,
-        items: await hydrateShowcaseItems(rows, sideMap),
-        config,
-      },
-      201,
-      {},
-      ctx.request
-    );
+    const formattedItems = await formatAdminShowcaseRows(rows, sideMap);
+    return json({ ok: true, items: formattedItems, config }, 201, {}, ctx.request);
   }
 
   if (sub === 'showcase' && method === 'PUT') {
     const body = await readJsonBody<{ items?: any[]; config?: any }>(ctx.request);
     const items = Array.isArray(body.items) ? body.items : [];
+    const existingRows = await selectShowcaseItems(db, { onlyActive: false });
+    const existingById = new Map<number, any>();
+    const existingSideMap = await loadShowcaseSideMap(ctx.env);
+    for (const er of existingRows) existingById.set(Number(er.id), er);
     const sideUpdates: Record<string, string> = {};
+    const usedKeys = new Set<string>(existingRows.map((r) => String(r.key || '')).filter(Boolean));
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      const itemKey = String(it.key || `look-${Date.now()}-${i}`);
-      const frontImg = String(it.front_image || '').trim();
-      const rawSideImg = it.side_image !== undefined ? String(it.side_image || '').trim() : undefined;
-      // Never poison side_image with front_image; keep empty string so fallbacks can resolve the real side photo
-      const safeSideImg = rawSideImg !== undefined ? (isDistinctImageUrl(rawSideImg, frontImg) ? rawSideImg : '') : undefined;
-      if (safeSideImg !== undefined) sideUpdates[itemKey] = safeSideImg;
-      const payload: Record<string, unknown> = {
+      const existingRow = it.id && Number(it.id) > 0 ? existingById.get(Number(it.id)) : null;
+      const requestedKey = String(it.key || '').trim();
+      const isShoeItemKey = requestedKey.startsWith('kd-shoe-');
+      const isRotateItemKey = requestedKey.startsWith('kd-rotate-');
+      let itemKey = existingRow?.key ? String(existingRow.key) : requestedKey;
+      if (!itemKey || (!existingRow && usedKeys.has(itemKey))) {
+        itemKey = generateShowcaseKey(
+          it.title || (isShoeItemKey ? 'shoe' : isRotateItemKey ? 'hoodie' : 'look'),
+          isShoeItemKey ? true : isRotateItemKey ? 'rotate' : false
+        );
+      }
+      usedKeys.add(itemKey);
+
+      const frontImg = String(it.front_image ?? existingRow?.front_image ?? '').trim();
+      const incomingSide = typeof it.side_image === 'string' ? it.side_image.trim() : '';
+      const incomingBack = typeof it.back_image === 'string' ? it.back_image.trim() : '';
+      const prevDistinctSide = existingRow ? resolveShowcaseSideImage(existingRow, existingSideMap) : '';
+      const sideImg =
+        incomingSide && incomingSide !== frontImg
+          ? incomingSide
+          : incomingBack && incomingBack !== frontImg
+            ? incomingBack
+            : prevDistinctSide && prevDistinctSide !== frontImg && it.side_image === undefined
+              ? prevDistinctSide
+              : incomingSide || incomingBack || prevDistinctSide || frontImg;
+
+      sideUpdates[itemKey] = sideImg;
+      const payload = {
         title: String(it.title || 'Untitled'),
         front_image: frontImg,
-        back_image: frontImg,
+        side_image: sideImg,
+        back_image: sideImg,
         price: Number(it.price || 0),
         sale_price: it.sale_price !== null && it.sale_price !== undefined && it.sale_price !== '' ? Number(it.sale_price) : null,
         fabric: String(it.fabric || ''),
@@ -1447,28 +2031,16 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
         is_center: it.is_center ? 1 : 0,
         updated_at: new Date().toISOString(),
       };
-      if (safeSideImg !== undefined) payload.side_image = safeSideImg;
-      if (it.id && Number(it.id) > 0) {
-        const updRes = await db.from('showcase_items').update(payload).eq('id', Number(it.id));
-        if (updRes.error && /side_image/i.test(updRes.error.message || '')) {
-          delete payload.side_image;
-          await mustExec(db.from('showcase_items').update(payload).eq('id', Number(it.id)));
-        } else if (updRes.error) {
-          throw new HttpError(updRes.error.message, 500);
-        }
+      if (existingRow) {
+        const upd = await safeShowcaseUpdate(db, Number(existingRow.id), payload);
+        if (upd.error) return errorJson(upd.error.message, 500, ctx.request);
       } else {
-        const insertPayload: Record<string, unknown> = {
+        const ins = await safeShowcaseInsert(db, {
           ...payload,
           key: itemKey,
           product_id: it.product_id ? Number(it.product_id) : null,
-        };
-        const insRes = await db.from('showcase_items').insert(insertPayload);
-        if (insRes.error && /side_image/i.test(insRes.error.message || '')) {
-          delete insertPayload.side_image;
-          await mustExec(db.from('showcase_items').insert(insertPayload));
-        } else if (insRes.error) {
-          throw new HttpError(insRes.error.message, 500);
-        }
+        });
+        if (ins.error) return errorJson(ins.error.message, 500, ctx.request);
       }
     }
     if (Object.keys(sideUpdates).length > 0) await saveShowcaseSideMap(ctx.env, sideUpdates);
@@ -1478,19 +2050,11 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     }
     await recordAudit(ctx.env, staff, 'update_showcase', 'showcase', 'bulk');
     const [updated, sideMap] = await Promise.all([
-      safeRows<any>(db.from('showcase_items').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true })),
+      selectShowcaseItems(db, { onlyActive: false }),
       loadShowcaseSideMap(ctx.env),
     ]);
-    return json(
-      {
-        ok: true,
-        items: await hydrateShowcaseItems(updated, sideMap),
-        config,
-      },
-      200,
-      {},
-      ctx.request
-    );
+    const formattedUpdated = await formatAdminShowcaseRows(updated, sideMap);
+    return json({ ok: true, items: formattedUpdated, config }, 200, {}, ctx.request);
   }
 
   if (parts[0] === 'showcase' && parts[1] && method === 'DELETE') {
@@ -1604,7 +2168,16 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       );
     }
     if (method === 'DELETE') {
+      if (!Number.isFinite(cid) || cid <= 0) {
+        return errorJson('Invalid collection ID.', 400, ctx.request);
+      }
+      const existing = await mustMaybe<any>(db.from('collections').select('id, title').eq('id', cid).maybeSingle());
+      if (!existing) {
+        return errorJson('Collection not found.', 404, ctx.request);
+      }
+      await db.from('collection_products').delete().eq('collection_id', cid);
       await mustExec(db.from('collections').delete().eq('id', cid));
+      await recordAudit(ctx.env, staff, 'delete_collection', 'collection', cid, existing.title || '');
       return json({ ok: true }, 200, {}, ctx.request);
     }
   }
@@ -1770,6 +2343,26 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     const freshOrder = await mustMaybe<any>(db.from('orders').select('*').eq('id', oid).maybeSingle());
     await recordAudit(ctx.env, staff, 'update_order', 'order', oid, JSON.stringify(patch));
     return json({ ok: true, order: freshOrder }, 200, {}, ctx.request);
+  }
+
+  if (parts[0] === 'orders' && parts[1] && method === 'DELETE') {
+    const oid = Number(parts[1]);
+    if (!Number.isFinite(oid) || oid <= 0) {
+      return errorJson('Invalid order id.', 400, ctx.request);
+    }
+    const existingOrder = await mustMaybe<any>(
+      db.from('orders').select('id, order_number').eq('id', oid).maybeSingle()
+    );
+    if (!existingOrder) {
+      return errorJson('Order not found.', 404, ctx.request);
+    }
+    // Clean up child rows defensively in case foreign key cascades are absent in an older schema
+    await db.from('order_items').delete().eq('order_id', oid);
+    await db.from('order_events').delete().eq('order_id', oid);
+    await db.from('returns').delete().eq('order_id', oid);
+    await mustExec(db.from('orders').delete().eq('id', oid));
+    await recordAudit(ctx.env, staff, 'delete_order', 'order', oid, String(existingOrder.order_number || oid));
+    return json({ ok: true, deletedId: oid }, 200, {}, ctx.request);
   }
 
   if (sub === 'returns' && method === 'GET') {
@@ -1956,6 +2549,22 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     );
     await recordAudit(ctx.env, staff, 'issue_gift_card', 'gift_card', created.id, `${code}:${balance}`);
     return json({ ok: true, giftCard: created }, 201, {}, ctx.request);
+  }
+
+  if (parts[0] === 'gift-cards' && parts[1] && method === 'DELETE') {
+    const gid = Number(parts[1]);
+    if (!Number.isFinite(gid) || gid <= 0) {
+      return errorJson('Invalid gift card id.', 400, ctx.request);
+    }
+    const existingCard = await mustMaybe<any>(
+      db.from('gift_cards').select('id, code').eq('id', gid).maybeSingle()
+    );
+    if (!existingCard) {
+      return errorJson('Gift card not found.', 404, ctx.request);
+    }
+    await mustExec(db.from('gift_cards').delete().eq('id', gid));
+    await recordAudit(ctx.env, staff, 'delete_gift_card', 'gift_card', gid, String(existingCard.code || gid));
+    return json({ ok: true, deletedId: gid }, 200, {}, ctx.request);
   }
 
   // --- Homepage Sections / Announcement / Theme / Menus / Content ---
@@ -2183,12 +2792,17 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     );
   }
 
-  // --- Settings (site_settings + shippingZones + safe staff + auditLogs) ---
+  // --- Settings (site_settings + shippingZones + safe staff + invitations + auditLogs) ---
   if (sub === 'settings' && method === 'GET') {
-    const [settingsRow, shippingZones, staffRows, auditLogs, customerRows] = await Promise.all([
+    const [settingsRow, shippingZones, staffRows, inviteRowsRes, auditLogs, customerRows] = await Promise.all([
       getAllSettings(ctx.env),
       safeRows<any>(db.from('shipping_zones').select('*').order('id', { ascending: true })),
-      safeRows<any>(db.from('staff_users').select('id, name, email, role, is_active, created_at').order('id', { ascending: true })),
+      safeRows<any>(
+        db.from('staff_users').select('id, name, email, role, permissions, is_active, created_at').order('id', { ascending: true })
+      ),
+      db
+        .from('staff_invitations')
+        .select('id, staff_id, email, status, delivery_provider, last_error, attempts, expires_at, sent_at, accepted_at, created_at'),
       safeRows<any>(db.from('audit_logs').select('*').order('id', { ascending: false }).limit(80)),
       safeRows<any>(
         db
@@ -2198,6 +2812,46 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
           .limit(100)
       ),
     ]);
+
+    const inviteTableReady = !inviteRowsRes.error || !isInvitationTableMissingError(inviteRowsRes.error);
+    const inviteRows = !inviteRowsRes.error && Array.isArray(inviteRowsRes.data) ? (inviteRowsRes.data as StaffInvitationRow[]) : [];
+    const inviteByStaffId = new Map<number, StaffInvitationRow>();
+    const inviteByEmail = new Map<string, StaffInvitationRow>();
+    for (const inv of inviteRows) {
+      if (inv.staff_id) inviteByStaffId.set(Number(inv.staff_id), inv);
+      if (inv.email) inviteByEmail.set(String(inv.email).toLowerCase(), inv);
+    }
+
+    const enrichedStaff = staffRows.map((s: any) => {
+      const inv = inviteByStaffId.get(Number(s.id)) || inviteByEmail.get(String(s.email || '').toLowerCase());
+      const effectiveStatus = inv
+        ? computeEffectiveInviteStatus(inv)
+        : s.is_active === 1
+          ? 'accepted'
+          : 'pending';
+      return {
+        id: s.id,
+        name: s.name,
+        email: s.email,
+        role: s.role,
+        permissions: safeJsonParse<string[]>(s.permissions, []),
+        is_active: s.is_active,
+        created_at: s.created_at,
+        invitation_status: effectiveStatus,
+        invitation_provider: inv?.delivery_provider || (s.is_active === 1 ? 'direct' : 'none'),
+        invitation_error: inv?.last_error || '',
+        invitation_expires_at: inv?.expires_at || null,
+        invitation_sent_at: inv?.sent_at || null,
+        invitation_accepted_at: inv?.accepted_at || null,
+        invitation_attempts: inv?.attempts || 0,
+      };
+    });
+
+    const emailConfig = {
+      ...getEmailProviderStatus(ctx.env),
+      inviteTableReady,
+    };
+
     const customerLoginLogs = auditLogs
       .filter((l: any) => l.entity_type === 'customer_login')
       .slice(0, 40)
@@ -2219,7 +2873,8 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
       {
         settings: { ...SEED_SETTINGS, ...settingsRow },
         shippingZones,
-        staff: staffRows,
+        staff: enrichedStaff,
+        emailConfig,
         auditLogs: auditLogs.filter((l: any) => l.entity_type !== 'visitor').slice(0, 50),
         customerAccounts,
         customerLoginLogs,
@@ -2572,13 +3227,17 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     return json({ ok: true, id: vid, stock_quantity: nextQty, product_stock: productStock }, 200, {}, ctx.request);
   }
 
-  // --- AI Website Editor Safe Standby Routes ---
+  // --- AI Website Editor Live Routes ---
   if (sub === 'ai/status' && method === 'GET') {
+    const configured = isAiConfigured(ctx.env);
     return json(
       {
         ok: true,
-        aiConfigured: false,
-        message: 'AI assistant is currently on standby. All manual store controls are active.',
+        aiConfigured: configured,
+        admin: { name: staff.name, email: staff.email, role: staff.role },
+        message: configured
+          ? 'AI Website Editor is active and ready.'
+          : 'Add MY_GEMINI_KEY in Settings > Secrets (or Cloudflare Worker Variables & Secrets) to enable AI Website Editor.',
       },
       200,
       {},
@@ -2620,8 +3279,25 @@ export const onRequest = withErrorHandling(async (ctx: PagesContext<{ path?: str
     );
     return json({ ok: true, monthlyBudgetUsd: budget }, 200, {}, ctx.request);
   }
-  if (parts[0] === 'ai' && ['chat', 'confirm', 'cancel', 'undo', 'rollback'].includes(parts[1] || '') && method === 'POST') {
-    return errorJson('AI Website Editor is currently on standby. Use the manual tabs on the left to edit your store.', 503, ctx.request);
+  if (sub === 'ai/chat' && method === 'POST') {
+    const body = await readJsonBody<{ message?: string; recentTurns?: Array<{ role: string; content: string }> }>(ctx.request);
+    const result = await handleAiChat(ctx.env, db, staff, body);
+    return json(result, 200, {}, ctx.request);
+  }
+  if (sub === 'ai/confirm' && method === 'POST') {
+    const body = await readJsonBody<{ proposalToken?: string; commandText?: string; language?: string; confirmDangerous?: boolean }>(ctx.request);
+    const result = await handleAiConfirm(ctx.env, db, staff, body);
+    return json(result, 200, {}, ctx.request);
+  }
+  if (sub === 'ai/cancel' && method === 'POST') {
+    const body = await readJsonBody<{ proposalToken?: string; language?: string }>(ctx.request);
+    const result = await handleAiCancel(ctx.env, staff, body);
+    return json(result, 200, {}, ctx.request);
+  }
+  if ((sub === 'ai/undo' || (parts[0] === 'ai' && parts[1] === 'rollback')) && method === 'POST') {
+    const body = await readJsonBody<{ rollbackToken?: string; language?: string }>(ctx.request);
+    const result = await handleAiRollback(ctx.env, db, staff, body);
+    return json(result, 200, {}, ctx.request);
   }
 
   return errorJson(`Admin route not found: ${method} /api/admin/${sub}`, 404, ctx.request);

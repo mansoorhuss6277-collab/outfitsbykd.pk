@@ -1,9 +1,13 @@
 import {
   DEFAULT_SHOWCASE_CONFIG,
-  loadProductSideFallbackMap,
+  extractProductColors,
+  extractProductSizes,
+  loadLinkedShowcaseProducts,
   loadShowcaseConfig,
   loadShowcaseSideMap,
   resolveShowcaseSideImage,
+  selectShowcaseItems,
+  SHOWCASE_MAX_ITEMS,
 } from '../_lib/catalog';
 import { json, safeJsonParse, withErrorHandling } from '../_lib/http';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../_lib/supabase';
@@ -29,6 +33,9 @@ function buildSeedShowcase() {
       backImage: toShowcaseWebp(d.backImage),
       sideImage: toShowcaseWebp(d.sideImage),
       isCenter: Boolean(d.isDefaultCenter),
+      colors: [],
+      options: [],
+      variants: [],
     })),
     shoes: [],
     rotateCards: [],
@@ -37,21 +44,60 @@ function buildSeedShowcase() {
   };
 }
 
-function mapRow(r: any, sideMap: Record<string, string>, fallbackProductSide?: string | null) {
+function mapRow(r: any, sideMap: Record<string, string>, linkedProduct?: any) {
+  const frontImage = toShowcaseWebp(r.front_image);
+  const sideImage = toShowcaseWebp(resolveShowcaseSideImage(r, sideMap)) || frontImage;
+  const backRaw = toShowcaseWebp(r.back_image);
+
+  const rowSizes = safeJsonParse<string[]>(r.sizes, []);
+  const liveSizes = linkedProduct ? extractProductSizes(linkedProduct) : [];
+  const sizes = liveSizes.length > 0 ? liveSizes : rowSizes;
+
+  const colors = linkedProduct ? extractProductColors(linkedProduct) : [];
+  const options = Array.isArray(linkedProduct?.options) ? linkedProduct.options : [];
+  const variants = Array.isArray(linkedProduct?.variants) ? linkedProduct.variants : [];
+
+  const firstVariant = variants[0];
+  const livePrice = firstVariant
+    ? Number(firstVariant.compare_at_price || firstVariant.price || 0)
+    : Number(linkedProduct?.price || 0);
+  const liveSale = firstVariant
+    ? firstVariant.compare_at_price && Number(firstVariant.compare_at_price) > Number(firstVariant.price)
+      ? Number(firstVariant.price)
+      : null
+    : linkedProduct?.sale_price !== undefined && linkedProduct?.sale_price !== null
+      ? Number(linkedProduct.sale_price)
+      : null;
+
+  const rowPrice = Number(r.price || 0);
+  const rowSale =
+    r.sale_price !== null && r.sale_price !== undefined && Number(r.sale_price) > 0 && Number(r.sale_price) < rowPrice
+      ? Number(r.sale_price)
+      : null;
+
+  const price = livePrice > 0 ? livePrice : rowPrice;
+  const salePrice =
+    livePrice > 0
+      ? liveSale !== null && liveSale > 0 && liveSale < price
+        ? liveSale
+        : null
+      : rowSale;
+
   return {
     id: r.key || `show-${r.id}`,
-    name: r.title,
-    frontImage: toShowcaseWebp(r.front_image),
-    backImage: toShowcaseWebp(r.back_image || r.front_image),
-    sideImage: toShowcaseWebp(resolveShowcaseSideImage(r, sideMap, fallbackProductSide)),
-    price: Number(r.price || 0),
-    salePrice:
-      r.sale_price !== null && r.sale_price !== undefined && Number(r.sale_price) < Number(r.price)
-        ? Number(r.sale_price)
-        : null,
-    fabric: r.fabric || 'Atelier Fabric',
-    sizes: safeJsonParse<string[]>(r.sizes, ['S', 'M', 'L']),
-    description: r.description || '',
+    name: linkedProduct?.title ? String(linkedProduct.title) : r.title,
+    productType: linkedProduct?.product_type ? String(linkedProduct.product_type) : '',
+    frontImage,
+    backImage: backRaw && backRaw !== frontImage ? backRaw : sideImage,
+    sideImage,
+    price,
+    salePrice,
+    fabric: linkedProduct?.fabric ? String(linkedProduct.fabric) : r.fabric || '',
+    sizes,
+    colors,
+    options,
+    variants,
+    description: linkedProduct?.description ? String(linkedProduct.description) : r.description || '',
     isCenter: Boolean(r.is_center),
     productId: r.product_id || null,
   };
@@ -64,86 +110,40 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
 
   try {
     const db = getSupabaseAdmin(ctx.env);
-    const [showcaseRes, sideMap, config] = await Promise.all([
-      db
-        .from('showcase_items')
-        .select('id, key, title, front_image, back_image, side_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active, products(status, deleted_at, back_image)')
-        .eq('is_active', 1)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true }),
+    const [rawRows, sideMap, config] = await Promise.all([
+      selectShowcaseItems(db, { onlyActive: true, withProductJoin: true }),
       loadShowcaseSideMap(ctx.env),
       loadShowcaseConfig(ctx.env),
     ]);
-
-    let rawRows: any[] = [];
-    if (!showcaseRes.error && Array.isArray(showcaseRes.data)) {
-      rawRows = showcaseRes.data;
-    } else {
-      // Fallback without embedded join (and optional side_image retry for older schemas)
-      let fallbackRes: { data: any[] | null; error: any } = await db
-        .from('showcase_items')
-        .select('id, key, title, front_image, back_image, side_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active')
-        .eq('is_active', 1)
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true });
-      if (fallbackRes.error) {
-        fallbackRes = await db
-          .from('showcase_items')
-          .select('id, key, title, front_image, back_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active')
-          .eq('is_active', 1)
-          .order('sort_order', { ascending: true })
-          .order('id', { ascending: true });
-      }
-      if (fallbackRes.error) {
-        return json(
-          { error: 'Temporarily unable to load showcase items.', degraded: true },
-          503,
-          NO_STORE_HEADERS,
-          ctx.request
-        );
-      }
-      const items = Array.isArray(fallbackRes.data) ? fallbackRes.data : [];
-      const linkedIds = [...new Set(items.map((r: any) => Number(r.product_id || 0)).filter((id: number) => id > 0))];
-      const prodMap = new Map<number, { status?: string; deleted_at?: string | null; back_image?: string | null }>();
-      if (linkedIds.length > 0) {
-        const prodRes = await db.from('products').select('id, status, deleted_at, back_image').in('id', linkedIds);
-        if (!prodRes.error && Array.isArray(prodRes.data)) {
-          for (const p of prodRes.data) prodMap.set(Number(p.id), p);
-        }
-      }
-      rawRows = items.map((r: any) => ({
-        ...r,
-        products: r.product_id ? prodMap.get(Number(r.product_id)) || null : null,
-      }));
-    }
 
     const validRows = rawRows.filter((r: any) => {
       if (!r.product_id) return true;
       return r.products && r.products.status === 'active' && !r.products.deleted_at;
     });
 
-    const productSideFallbacks = await loadProductSideFallbackMap(ctx.env, validRows, sideMap);
-
     const dressRows = validRows
       .filter((r: any) => {
         const key = String(r.key || '');
         return !key.startsWith('kd-shoe-') && !key.startsWith('kd-rotate-');
       })
-      .slice(0, 15);
-    const shoeRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-shoe-')).slice(0, 15);
-    const rotateRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-rotate-')).slice(0, 15);
+      .slice(0, SHOWCASE_MAX_ITEMS);
+    const shoeRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-shoe-')).slice(0, SHOWCASE_MAX_ITEMS);
+    const rotateRows = validRows.filter((r: any) => String(r.key || '').startsWith('kd-rotate-')).slice(0, SHOWCASE_MAX_ITEMS);
 
-    const dresses = dressRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
-    const shoes = shoeRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
-    const rotateCards = rotateRows.map((r: any) => mapRow(r, sideMap, productSideFallbacks[Number(r.product_id || 0)]));
+    const linkedProductMap = await loadLinkedShowcaseProducts(ctx.env, [...dressRows, ...shoeRows, ...rotateRows]);
+
+    const dresses = dressRows.map((r: any) => mapRow(r, sideMap, r.product_id ? linkedProductMap.get(Number(r.product_id)) : undefined));
+    const shoes = shoeRows.map((r: any) => mapRow(r, sideMap, r.product_id ? linkedProductMap.get(Number(r.product_id)) : undefined));
+    const rotateCards = rotateRows.map((r: any) => mapRow(r, sideMap, r.product_id ? linkedProductMap.get(Number(r.product_id)) : undefined));
     const centerIdx = dresses.findIndex((d) => d.isCenter);
 
     return json(
       {
+        degraded: false,
         dresses,
         shoes,
         rotateCards,
-        defaultCenterIndex: centerIdx >= 0 ? centerIdx : Math.min(3, Math.max(0, dresses.length - 1)),
+        defaultCenterIndex: centerIdx >= 0 ? centerIdx : Math.min(Math.floor(dresses.length / 2), Math.max(0, dresses.length - 1)),
         config,
       },
       200,
@@ -151,11 +151,6 @@ export const onRequestGet = withErrorHandling(async (ctx: PagesContext) => {
       ctx.request
     );
   } catch {
-    return json(
-      { error: 'Temporarily unable to load showcase items.', degraded: true },
-      503,
-      NO_STORE_HEADERS,
-      ctx.request
-    );
+    return json({ degraded: true, dresses: [], shoes: [], rotateCards: [], defaultCenterIndex: 0, config: { ...DEFAULT_SHOWCASE_CONFIG } }, 200, NO_STORE_HEADERS, ctx.request);
   }
 });

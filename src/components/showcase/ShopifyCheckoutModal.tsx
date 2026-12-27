@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -18,6 +18,7 @@ import {
 import { useStore } from '../../context/StoreContext';
 import { apiFetch } from '../../utils/api';
 import { formatMoney, trackAnalyticsEvent } from '../../utils/format';
+import { buildImageSrcSet } from '../../utils/imageOptimize';
 import {
   getPaymentStatusMeta,
   isValidPkMobile,
@@ -88,6 +89,7 @@ export interface ShopifyCheckoutModalProps {
   item: ExpressCheckoutItem | null;
   onClose: () => void;
   onOrderPlaced?: (orderNumber: string) => void;
+  onCancel?: () => void;
 }
 
 type PaymentMethodKey = 'easypaisa' | 'jazzcash' | 'bank_transfer' | 'cod';
@@ -97,6 +99,7 @@ export function ShopifyCheckoutModal({
   item,
   onClose,
   onOrderPlaced,
+  onCancel,
 }: ShopifyCheckoutModalProps) {
   const {
     settings,
@@ -154,10 +157,19 @@ export function ShopifyCheckoutModal({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const idempotencyKeyRef = useRef('');
+  const orderPlacedRef = useRef(false);
+
+  const handleDismiss = useCallback(() => {
+    if (!orderPlacedRef.current) {
+      onCancel?.();
+    }
+    onClose();
+  }, [onCancel, onClose]);
 
   // Load saved details & reset state when opening
   useEffect(() => {
     if (!open || !item) return;
+    orderPlacedRef.current = false;
     setQty(Math.max(1, item.quantity || 1));
     setFormError('');
     setConfirmedOrder(null);
@@ -477,6 +489,7 @@ export function ShopifyCheckoutModal({
       markReturningOrderPopupHandled();
 
       refreshBootstrap().catch(() => {});
+      orderPlacedRef.current = true;
       onOrderPlaced?.(orderNumber);
 
       setConfirmedOrder({
@@ -642,7 +655,7 @@ export function ShopifyCheckoutModal({
         role="dialog"
         aria-modal="true"
         aria-label="Order Confirmation"
-        className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 md:bg-black/45 md:backdrop-blur-[2px] p-4"
+        className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 md:backdrop-blur-[2px] p-4"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
@@ -789,9 +802,9 @@ export function ShopifyCheckoutModal({
       role="dialog"
       aria-modal="true"
       aria-label="Express Checkout"
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/55 md:bg-black/45 md:backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/50 md:backdrop-blur-[2px] p-0 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+        if (e.target === e.currentTarget && !submitting) handleDismiss();
       }}
     >
       {/* Compact Centered Checkout Modal (full-width sheet on mobile, compact 480px card on desktop) */}
@@ -808,7 +821,7 @@ export function ShopifyCheckoutModal({
             type="button"
             aria-label="Close checkout"
             disabled={submitting}
-            onClick={onClose}
+            onClick={handleDismiss}
             className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#E8E8E8] text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -823,7 +836,13 @@ export function ShopifyCheckoutModal({
               {item.image ? (
                 <img
                   src={item.image}
+                  srcSet={buildImageSrcSet(item.image)}
+                  sizes="48px"
                   alt={item.title}
+                  width={48}
+                  height={48}
+                  loading="lazy"
+                  decoding="async"
                   className="h-full w-full object-contain"
                   referrerPolicy="no-referrer"
                 />
@@ -865,7 +884,7 @@ export function ShopifyCheckoutModal({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ali Raza"
+                  placeholder="Your Name"
                   className="w-full rounded-lg border border-[#E8E8E8] bg-white px-3 py-2 text-sm text-[#1F2937] focus:border-[#1F2937] focus:outline-none"
                 />
               </label>
@@ -1043,6 +1062,10 @@ export function ShopifyCheckoutModal({
                         <img
                           src={receiptPreviewUrl}
                           alt="Receipt preview"
+                          width={28}
+                          height={28}
+                          loading="lazy"
+                          decoding="async"
                           className="h-7 w-7 rounded border border-[#E8E8E8] object-cover"
                         />
                       )}

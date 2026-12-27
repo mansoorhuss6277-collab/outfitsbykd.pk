@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch } from '../../utils/api';
@@ -9,7 +9,7 @@ export function StoreFooter() {
   const { settings, menus, navigate, lang, setLang, currency, setCurrency, showToast, t } = useStore();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [failedLogoUrl, setFailedLogoUrl] = useState('');
+  const [footerLogoError, setFooterLogoError] = useState(false);
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,8 +43,11 @@ export function StoreFooter() {
     'https://www.tiktok.com/@outfits.kd.02'
   );
   const footerLogoUrl = String(settings?.footer_logo_url || '').trim() || String(settings?.logo_url || '').trim();
-  const showFooterLogo = Boolean(footerLogoUrl && footerLogoUrl !== failedLogoUrl);
   const footerLogoText = String(settings?.footer_logo_text || '').trim() || String(settings?.logo_text || '').trim() || 'OUTFITS BY KD';
+
+  useEffect(() => {
+    setFooterLogoError(false);
+  }, [footerLogoUrl]);
 
   const renderFooterLink = (item: { id: number; label: string; url: string }) => {
     const href = String(item.url || '').trim() || '/';
@@ -79,16 +82,17 @@ export function StoreFooter() {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-8 border-b border-[#E8E8E8] pb-10">
           <div className="space-y-3 max-w-md">
             <div className="flex items-center gap-3">
-              {showFooterLogo ? (
+              {footerLogoUrl && !footerLogoError ? (
                 <img
                   src={footerLogoUrl}
                   alt={footerLogoText}
-                  width={40}
+                  width={140}
                   height={40}
-                  onError={() => setFailedLogoUrl(footerLogoUrl)}
                   loading="lazy"
                   decoding="async"
-                  className="h-10 w-10 shrink-0 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
+                  referrerPolicy="no-referrer"
+                  onError={() => setFooterLogoError(true)}
+                  className="h-10 w-auto max-w-[140px] shrink-0 rounded-md object-contain bg-transparent"
                 />
               ) : (
                 <span className="keep-round flex h-9 w-9 shrink-0 items-center justify-center bg-[#1F2937] text-xs font-semibold tracking-wider text-white">
@@ -203,7 +207,7 @@ export function StoreFooter() {
               <li>
                 <button
                   type="button"
-                  onClick={() => navigate('/pages/return-policy')}
+                  onClick={() => navigate('/returns')}
                   className="text-[#6B7280] hover:text-[#1F2937] hover:underline underline-offset-4 cursor-pointer transition-colors"
                 >
                   7-Day Return & Exchange
@@ -212,7 +216,7 @@ export function StoreFooter() {
               <li>
                 <button
                   type="button"
-                  onClick={() => navigate('/pages/shipping-policy')}
+                  onClick={() => navigate('/shipping')}
                   className="text-[#6B7280] hover:text-[#1F2937] hover:underline underline-offset-4 cursor-pointer transition-colors"
                 >
                   Shipping Policy

@@ -4,6 +4,10 @@ import type { Product } from '../../types/store';
 import { useStore } from '../../context/StoreContext';
 import { formatMoney } from '../../utils/format';
 import { buildImageSrcSet, optimizeImageUrl } from '../../utils/imageOptimize';
+import { MISSING_OPTIONS_MESSAGE } from '../showcase/showcaseOptions';
+
+const SHOE_CLEAN_SHADOW =
+  'drop-shadow(6px 12px 16px rgba(0, 0, 0, 0.14)) drop-shadow(2px 4px 8px rgba(0, 0, 0, 0.08))';
 
 export function resolveCleanProductImageUrl(src?: string | null): string {
   const raw = String(src || '').trim();
@@ -54,7 +58,7 @@ export function Button({
   ...rest
 }: ButtonProps) {
   const base =
-    'inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer';
+    'inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-[background-color,border-color,color,opacity,transform] duration-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F2937] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer';
   const sizes = {
     sm: 'px-3.5 py-2 text-xs min-h-[36px]',
     md: 'px-5 py-2.5 text-xs sm:text-sm min-h-[42px]',
@@ -156,7 +160,7 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 md:bg-black/30 md:backdrop-blur-[2px]" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35 md:backdrop-blur-[2px]" role="dialog" aria-modal="true">
       <div className="fixed inset-0" onClick={onClose} />
       <div className={`relative z-10 w-full ${maxWidth} max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E8E8E8] bg-white text-[#1F2937] shadow-xl`}>
         <div className="flex items-center justify-between border-b border-[#E8E8E8] bg-white px-6 py-4 sticky top-0 z-10">
@@ -191,7 +195,7 @@ export function Drawer({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex bg-black/40 md:bg-black/30 md:backdrop-blur-[1px]" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex bg-black/35 md:backdrop-blur-[1px]" role="dialog" aria-modal="true">
       {side === 'right' && <div className="flex-1" onClick={onClose} />}
       <div
         className={`relative w-full max-w-md bg-white text-[#1F2937] h-full flex flex-col border-[#E8E8E8] shadow-xl ${
@@ -256,7 +260,7 @@ export function Tabs({
           key={tab.id}
           type="button"
           onClick={() => onChange(tab.id)}
-          className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`rounded-md px-4 py-1.5 text-xs font-medium transition-[background-color,color,opacity] whitespace-nowrap shrink-0 cursor-pointer ${
             active === tab.id ? 'bg-[#1F2937] text-white shadow-xs' : 'text-[#6B7280] hover:text-[#1F2937]'
           }`}
         >
@@ -320,6 +324,9 @@ export function ProductImage({
 
   const cleanedSrc = resolveCleanProductImageUrl(src);
   const resolvedSrc = optimizeImageUrl(cleanedSrc, width || 800);
+  const resolvedSrcSet = buildImageSrcSet(cleanedSrc);
+  const fallbackWidth = width ?? 600;
+  const fallbackHeight = height ?? 800;
   const isShoeAsset = isFootwearImageUrl(cleanedSrc);
   const isCutoutAsset = isKnownTransparentCutoutUrl(cleanedSrc);
   const isShoe = isShoeAsset || isFootwear;
@@ -340,9 +347,11 @@ export function ProductImage({
       <div className={`relative overflow-hidden bg-[#F7F7F8] ${className}`}>
         <img
           src={fallbackPhoto}
+          srcSet={buildImageSrcSet(fallbackPhoto)}
+          sizes={sizes}
           alt={alt}
-          width={width}
-          height={height}
+          width={fallbackWidth}
+          height={fallbackHeight}
           loading={eager ? 'eager' : 'lazy'}
           decoding={eager ? 'sync' : 'async'}
           fetchPriority={eager ? 'high' : 'auto'}
@@ -362,14 +371,14 @@ export function ProductImage({
   }
 
   return (
-    <div className={`relative isolate overflow-hidden ${effectiveFit === 'contain' ? 'flex items-center justify-center ' : ''}bg-[#EFEFF2] ${className}`}>
+    <div className={`relative isolate overflow-hidden ${effectiveFit === 'contain' ? 'flex items-center justify-center ' : ''}bg-transparent ${className}`}>
       <img
         src={resolvedSrc}
-        srcSet={buildImageSrcSet(cleanedSrc)}
-        sizes={sizes}
+        srcSet={resolvedSrcSet}
+        sizes={resolvedSrcSet ? sizes : undefined}
         alt={alt}
-        width={width}
-        height={height}
+        width={fallbackWidth}
+        height={fallbackHeight}
         loading={eager ? 'eager' : 'lazy'}
         decoding={eager ? 'sync' : 'async'}
         fetchPriority={eager ? 'high' : 'auto'}
@@ -385,16 +394,26 @@ export function ProductImage({
           }
         }}
         onError={() => setFailedSrc(src || null)}
-        style={effectiveFit === 'cover' ? { objectPosition } : undefined}
-        className={`h-full w-full ${effectiveFit === 'contain' ? (isShoe ? 'object-contain object-center p-[10%]' : 'object-contain object-center p-3 sm:p-4') : 'object-cover'} ${blendWhiteBg ? 'mix-blend-multiply' : ''} ${effectiveFit !== 'cover' && isCutoutAsset ? 'cutout-shadow' : ''} ${shouldAutoContain ? imgClassName.replace('collection-desktop-tablet-img', '').trim() : imgClassName}`}
+        style={
+          effectiveFit === 'cover'
+            ? { objectPosition }
+            : isCutoutAsset
+            ? { filter: SHOE_CLEAN_SHADOW }
+            : undefined
+        }
+        className={`h-full w-full ${effectiveFit === 'contain' ? (isShoe ? 'object-contain object-center p-[10%]' : 'object-contain object-center p-3 sm:p-4') : 'object-cover'} ${blendWhiteBg ? 'mix-blend-multiply' : ''} ${shouldAutoContain ? imgClassName.replace('collection-desktop-tablet-img', '').trim() : imgClassName}`}
       />
     </div>
   );
 }
 
 export const ProductCard = React.memo(function ProductCard({ product }: { product: Product }) {
-  const { currency, wishlistIds, toggleWishlist, setQuickViewProduct, settings } = useStore();
+  const { currency, wishlistIds, toggleWishlist, setQuickViewProduct, settings, isItemTaken, showToast } = useStore();
   const [hovered, setHovered] = useState(false);
+  const isTaken = isItemTaken(`product:${product.id}`);
+  const requiresOptions =
+    Array.isArray(product.options) &&
+    product.options.some((opt) => Array.isArray(opt?.values) && opt.values.length > 0);
 
   const variants = Array.isArray(product.variants) ? product.variants : [];
   const images = Array.isArray(product.images) ? product.images : [];
@@ -427,11 +446,15 @@ export const ProductCard = React.memo(function ProductCard({ product }: { produc
 
   return (
     <article
-      className="group flex flex-col rounded-xl border border-[#E8E8E8] bg-white p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors duration-200 hover:border-[#D1D5DB] md:hover:shadow-[0_6px_18px_rgba(0,0,0,0.05)]"
+      data-product-card-id={product.id}
+      aria-hidden={isTaken || undefined}
+      className={`group flex flex-col rounded-xl border border-[#E8E8E8] bg-white p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors duration-200 hover:border-[#D1D5DB] hover:shadow-[0_6px_18px_rgba(0,0,0,0.05)] ${
+        isTaken ? 'invisible pointer-events-none select-none' : ''
+      }`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#EFEFF2]">
+      <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-transparent">
         <button
           type="button"
           onClick={() => setQuickViewProduct(product)}
@@ -466,6 +489,13 @@ export const ProductCard = React.memo(function ProductCard({ product }: { produc
             href={whatsappUrl}
             target="_blank"
             rel="noreferrer"
+            onClick={(e) => {
+              if (requiresOptions) {
+                e.preventDefault();
+                setQuickViewProduct(product);
+                showToast(MISSING_OPTIONS_MESSAGE, 'error');
+              }
+            }}
             className="flex items-center justify-center gap-1.5 py-2.5 text-[11px] font-medium text-[#15803D] hover:bg-[#ECFDF5] transition-colors"
           >
             <MessageCircle className="h-3.5 w-3.5" strokeWidth={1.75} />

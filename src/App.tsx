@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { StoreHeader } from './components/layout/StoreHeader';
 import { StoreFooter } from './components/layout/StoreFooter';
@@ -118,6 +118,9 @@ const TrackOrderPage = lazyWithRetry(() => import('./pages/AccountAndTrackPages'
 const WishlistPage = lazyWithRetry(() => import('./pages/AccountAndTrackPages').then((m) => ({ default: m.WishlistPage })));
 const PaymentPage = lazyWithRetry(() => import('./pages/PaymentPage').then((m) => ({ default: m.PaymentPage })));
 const AdminPage = lazyWithRetry(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AcceptInvitePage = lazyWithRetry(() =>
+  import('./pages/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage }))
+);
 
 function RouteFallback() {
   return (
@@ -159,44 +162,83 @@ function StoreRouter() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const conn = (navigator as any)?.connection;
-    if (conn?.saveData || /(?:^|[^0-9])(?:slow-2g|2g|3g)/i.test(String(conn?.effectiveType || ''))) {
-      const timer = window.setTimeout(() => setExtrasReady(true), 1200);
-      return () => window.clearTimeout(timer);
-    }
-    const isMobile = window.innerWidth < 768;
     const warm = () => {
       setExtrasReady(true);
-      if (!isMobile) {
-        import('./pages/CollectionPage').catch(() => {});
-        import('./pages/ProductPage').catch(() => {});
-      }
+      import('./pages/CollectionPage').catch(() => {});
+      import('./pages/ProductPage').catch(() => {});
     };
     const w = window as any;
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(warm, { timeout: isMobile ? 2800 : 1400 });
+      const id = w.requestIdleCallback(warm, { timeout: 1400 });
       return () => w.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(warm, isMobile ? 1600 : 600);
+    const timer = window.setTimeout(warm, 600);
     return () => window.clearTimeout(timer);
   }, []);
 
-  const pathname = routePath.split('?')[0];
+  const rawPathname = routePath.split('?')[0] || '/';
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') : rawPathname;
+
+  const safeDecodeSegment = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+
+  // Fire Meta Pixel PageView on subsequent client-side route transitions without double-counting initial load
+  const lastTrackedPathRef = useRef<string>(pathname);
+  useEffect(() => {
+    if (lastTrackedPathRef.current === pathname) return;
+    lastTrackedPathRef.current = pathname;
+    try {
+      const fbq = (window as any).fbq;
+      if (typeof fbq === 'function') {
+        fbq('track', 'PageView');
+      }
+    } catch {
+      // Ignore Meta Pixel errors
+    }
+  }, [pathname]);
+
+  const parseCollectionRoute = (path: string): { slug: string; isSearch: boolean } | null => {
+    if (path === '/shop') return { slug: 'all', isSearch: false };
+    if (path === '/search') return { slug: 'all', isSearch: true };
+    if (path.startsWith('/collection/')) {
+      const seg = path.slice('/collection/'.length).split('/')[0];
+      if (seg) return { slug: safeDecodeSegment(seg), isSearch: false };
+    }
+    if (path.startsWith('/collections/')) {
+      const seg = path.slice('/collections/'.length).split('/')[0];
+      return { slug: safeDecodeSegment(seg || 'all'), isSearch: false };
+    }
+    return null;
+  };
+
+  const parseProductSlug = (path: string): string | null => {
+    if (path.startsWith('/product/')) {
+      const seg = path.slice('/product/'.length).split('/')[0];
+      return seg ? safeDecodeSegment(seg) : null;
+    }
+    if (path.startsWith('/products/')) {
+      const seg = path.slice('/products/'.length).split('/')[0];
+      return seg ? safeDecodeSegment(seg) : null;
+    }
+    return null;
+  };
+
   const isHomeRoute = pathname === '/' || pathname === '' || pathname === '/index.html';
-  const isCollectionRoute = pathname.startsWith('/collections/') || pathname === '/search';
-  const isProductRoute = pathname.startsWith('/products/');
+  const matchedCollection = parseCollectionRoute(pathname);
+  const isCollectionRoute = Boolean(matchedCollection);
+  const matchedProductSlug = parseProductSlug(pathname);
+  const isProductRoute = Boolean(matchedProductSlug);
 
   const [hasVisitedHome, setHasVisitedHome] = useState(isHomeRoute);
   const [hasOpenedQuickView, setHasOpenedQuickView] = useState(Boolean(quickViewProduct));
-  const [cachedCollection, setCachedCollection] = useState<{ slug: string; isSearch: boolean } | null>(() => {
-    if (pathname.startsWith('/collections/')) {
-      return { slug: pathname.replace('/collections/', '').split('/')[0] || 'all', isSearch: false };
-    }
-    if (pathname === '/search') {
-      return { slug: 'all', isSearch: true };
-    }
-    return null;
-  });
+  const [cachedCollection, setCachedCollection] = useState<{ slug: string; isSearch: boolean } | null>(
+    () => matchedCollection
+  );
 
   useEffect(() => {
     if (isHomeRoute && !hasVisitedHome) {
@@ -205,13 +247,19 @@ function StoreRouter() {
     if (quickViewProduct && !hasOpenedQuickView) {
       setHasOpenedQuickView(true);
     }
-    if (pathname.startsWith('/collections/')) {
-      const slug = pathname.replace('/collections/', '').split('/')[0] || 'all';
-      setCachedCollection({ slug, isSearch: false });
-    } else if (pathname === '/search') {
-      setCachedCollection({ slug: 'all', isSearch: true });
+    const col = parseCollectionRoute(pathname);
+    if (col) {
+      setCachedCollection(col);
     }
   }, [isHomeRoute, hasVisitedHome, quickViewProduct, hasOpenedQuickView, pathname]);
+
+  if (pathname === '/admin/accept-invite' || pathname === '/accept-invite') {
+    return (
+      <Suspense fallback={<AdminFallback />}>
+        <AcceptInvitePage />
+      </Suspense>
+    );
+  }
 
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
     return (
@@ -231,11 +279,10 @@ function StoreRouter() {
   let content: React.ReactNode = null;
   if (isHomeRoute || isCollectionRoute) {
     content = null;
-  } else if (pathname === '/collection' || pathname === '/collection/') {
+  } else if (pathname === '/collection') {
     content = <CollectionShowcasePage />;
-  } else if (isProductRoute) {
-    const slug = pathname.replace('/products/', '').split('/')[0];
-    content = <ProductPage slug={slug} />;
+  } else if (isProductRoute && matchedProductSlug) {
+    content = <ProductPage slug={matchedProductSlug} />;
   } else if (pathname === '/cart') {
     content = <CartPage />;
   } else if (pathname === '/checkout') {
@@ -243,21 +290,29 @@ function StoreRouter() {
   } else if (pathname === '/thank-you') {
     content = <ThankYouPage lastOrder={lastOrder} />;
   } else if (pathname.startsWith('/payment/')) {
-    const orderNum = pathname.slice('/payment/'.length).split('/')[0];
+    const orderNum = safeDecodeSegment(pathname.slice('/payment/'.length).split('/')[0]);
     content = <PaymentPage orderNumberParam={orderNum} />;
   } else if (pathname === '/account') {
     content = <AccountPage />;
-  } else if (pathname === '/track') {
+  } else if (pathname === '/track-order' || pathname === '/track') {
     content = <TrackOrderPage />;
+  } else if (pathname === '/contact') {
+    content = <StaticContentPage slug="contact" />;
+  } else if (pathname === '/shipping') {
+    content = <StaticContentPage slug="shipping-policy" />;
+  } else if (pathname === '/returns') {
+    content = <StaticContentPage slug="return-policy" />;
+  } else if (pathname === '/faq') {
+    content = <StaticContentPage slug="faq" />;
   } else if (pathname === '/wishlist') {
     content = <WishlistPage />;
   } else if (pathname === '/blog') {
     content = <BlogListPage />;
   } else if (pathname.startsWith('/blog/')) {
-    const slug = pathname.replace('/blog/', '').split('/')[0];
+    const slug = safeDecodeSegment(pathname.slice('/blog/'.length).split('/')[0]);
     content = <BlogListPage slug={slug} />;
   } else if (pathname.startsWith('/pages/')) {
-    const slug = pathname.replace('/pages/', '').split('/')[0];
+    const slug = safeDecodeSegment(pathname.slice('/pages/'.length).split('/')[0]);
     content = <StaticContentPage slug={slug} />;
   } else {
     content = <NotFoundPage />;
@@ -269,7 +324,7 @@ function StoreRouter() {
     <div className={`relative min-h-[100svh] flex flex-col overflow-x-clip text-[#1F2937] ${themeBgImage ? '' : 'bg-white'}`}>
       {themeBgImage && (
         <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
-          <img src={themeBgImage} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover object-center" />
+          <img src={themeBgImage} alt="" width={1440} height={900} loading="lazy" decoding="async" className="h-full w-full object-cover object-center" />
         </div>
       )}
       <StoreHeader />

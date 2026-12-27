@@ -21,6 +21,14 @@ import {
 } from '../components/ui/DesignSystem';
 import { ZoomableFrontImage } from '../components/showcase/ZoomableFrontImage';
 import { ShopifyCheckoutModal, type ExpressCheckoutItem } from '../components/showcase/ShopifyCheckoutModal';
+import {
+  BagDropAnimationOverlay,
+  getBagDropTier,
+  prefersReducedMotionNow,
+  type BagDropSnapshot,
+} from '../components/showcase/BagDropAnimationOverlay';
+import { ProductStarRating } from '../components/showcase/ProductStarRating';
+import { MISSING_OPTIONS_MESSAGE, validateRequiredOptions } from '../components/showcase/showcaseOptions';
 import type { Product, Review } from '../types/store';
 
 const COLOR_MAP: Record<string, string> = {
@@ -47,6 +55,9 @@ export function ProductPage({ slug }: { slug: string }) {
     navigate,
     goBack,
     addToCart,
+    removeFromCart,
+    markItemTaken,
+    releaseItemTaken,
     setAppliedDiscountCode,
     wishlistIds,
     toggleWishlist,
@@ -70,8 +81,12 @@ export function ProductPage({ slug }: { slug: string }) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [selectedOpt1, setSelectedOpt1] = useState('');
   const [selectedOpt2, setSelectedOpt2] = useState('');
+  const [optionPrompt, setOptionPrompt] = useState(false);
   const [quantity, setQuantity] = useState(1);
   const [checkoutItem, setCheckoutItem] = useState<ExpressCheckoutItem | null>(null);
+  const [bagSnapshot, setBagSnapshot] = useState<BagDropSnapshot | null>(null);
+  const viewerRef = React.useRef<HTMLDivElement | null>(null);
+  const pendingTakenRef = React.useRef<{ takenKey: string; variantId: number } | null>(null);
 
   const [sizeChartOpen, setSizeChartOpen] = useState(false);
   const [sizeUnit, setSizeUnit] = useState<'in' | 'cm'>('in');
@@ -111,7 +126,7 @@ export function ProductPage({ slug }: { slug: string }) {
     setQuantity(1);
     setBisSent(false);
 
-    apiFetch<any>(`/api/products/${slug}`)
+    apiFetch<any>(`/api/products/${encodeURIComponent(slug)}`)
       .then((res) => {
         if (res.redirectTo) {
           navigate(res.redirectTo);
@@ -122,10 +137,10 @@ export function ProductPage({ slug }: { slug: string }) {
         setReviews(res.reviews || []);
         setRelated(res.related || []);
         const variants = Array.isArray(p.variants) ? p.variants : [];
-        const options = Array.isArray(p.options) ? p.options : [];
         const firstAvail = variants.find((v) => v.stock_quantity > 0) || variants[0];
-        setSelectedOpt1(firstAvail?.option1 || options[0]?.values?.[0] || '');
-        setSelectedOpt2(firstAvail?.option2 || options[1]?.values?.[0] || '');
+        setSelectedOpt1('');
+        setSelectedOpt2('');
+        setOptionPrompt(false);
         recordProductView(p);
 
         // Inject JSON-LD Product & BreadcrumbList schema + SEO Title
@@ -194,7 +209,9 @@ export function ProductPage({ slug }: { slug: string }) {
     return product.variants.some((v) => {
       const matchTarget = optIdx === 0 ? v.option1 === val : v.option2 === val;
       const matchOther =
-        optIdx === 0 ? !product.options[1] || v.option2 === selectedOpt2 : !product.options[0] || v.option1 === selectedOpt1;
+        optIdx === 0
+          ? !product.options[1] || !selectedOpt2 || v.option2 === selectedOpt2
+          : !product.options[0] || !selectedOpt1 || v.option1 === selectedOpt1;
       return matchTarget && matchOther && (v.stock_quantity > 0 || v.allow_backorder);
     });
   };
@@ -235,7 +252,7 @@ export function ProductPage({ slug }: { slug: string }) {
       <div className="mx-auto max-w-xl px-4 py-24 text-center space-y-4">
         <h1 className="text-3xl font-semibold text-[#1F2937]">Piece Not Found</h1>
         <p className="text-sm text-[#6B7280]">This garment may have been archived or moved.</p>
-        <Button onClick={() => goBack('/collections/all')}>Return to Catalog</Button>
+        <Button onClick={() => goBack('/shop')}>Return to Catalog</Button>
       </div>
     );
   }
@@ -313,12 +330,131 @@ export function ProductPage({ slug }: { slug: string }) {
     reviewSort === 'highest' ? b.rating - a.rating : b.created_at.localeCompare(a.created_at)
   );
 
-  const shareUrl = window.location.href;
+  const hasOpt1 = Boolean(product.options[0] && Array.isArray(product.options[0].values) && product.options[0].values.length > 0);
+  const hasOpt2 = Boolean(product.options[1] && Array.isArray(product.options[1].values) && product.options[1].values.length > 0);
+
+  const validateProductSelection = () => {
+    const valid = validateRequiredOptions({
+      hasSize: hasOpt1,
+      hasColor: hasOpt2,
+      selectedSize: selectedOpt1,
+      selectedColor: selectedOpt2,
+    });
+    if (!valid) {
+      setOptionPrompt(true);
+      showToast(MISSING_OPTIONS_MESSAGE, 'error');
+      return false;
+    }
+    setOptionPrompt(false);
+    return true;
+  };
+
+  const handleShopNow = (fallbackSize?: { width: number; height: number; top: number }) => {
+    if (!activeVariant || bagSnapshot) return;
+    if (!validateProductSelection()) return;
+    const activeImg = resolveCleanProductImageUrl(product.images[activeImageIdx]?.url || product.images[0]?.url);
+    const expressItem: ExpressCheckoutItem = {
+      product_id: product.id,
+      variant_id: activeVariant.id,
+      title: product.title,
+      variant_title: variantLabel || 'Standard',
+      sku: activeVariant.sku || `KD-${product.id}`,
+      price,
+      quantity,
+      image: activeImg,
+      weight: activeVariant.weight || 0.6,
+    };
+    const isCutoutImg = isKnownTransparentCutoutUrl(activeImg);
+    const isShoeImg =
+      isFootwearKeyword(product.product_type) ||
+      isFootwearKeyword(product.title) ||
+      isFootwearImageUrl(activeImg);
+    const isBagImg = isBagKeyword(product.product_type) || isBagKeyword(product.title);
+    const useMultiply =
+      isShoeImg ||
+      isBagImg ||
+      product.image_fit === 'contain' ||
+      isWhiteStudioGarmentImageUrl(activeImg) ||
+      isCutoutImg;
+    const rect = viewerRef.current?.getBoundingClientRect();
+    const fb = fallbackSize || { width: 280, height: 340, top: 140 };
+    const startRect = rect && rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : { left: window.innerWidth / 2 - fb.width / 2, top: fb.top, width: fb.width, height: fb.height };
+    const pSnap = product;
+    const vSnap = activeVariant;
+    const qSnap = quantity;
+    const takenKey = `product:${pSnap.id}`;
+    markItemTaken(takenKey, { productId: pSnap.id, variantId: vSnap.id, slug: pSnap.slug });
+    pendingTakenRef.current = { takenKey, variantId: vSnap.id };
+    setBagSnapshot({
+      runId: Date.now(),
+      imageUrl: activeImg,
+      startRect,
+      tier: getBagDropTier(),
+      reducedMotion: prefersReducedMotionNow(),
+      dropShadow: isCutoutImg
+        ? 'drop-shadow(10px 16px 22px rgba(0, 0, 0, 0.16)) drop-shadow(3px 6px 10px rgba(0, 0, 0, 0.10))'
+        : undefined,
+      imgFitClass: useMultiply ? 'object-contain' : 'object-cover object-top',
+      imgExtraClass: useMultiply ? 'mix-blend-multiply' : 'rounded-xl',
+      cardFrameClass: useMultiply ? '' : 'overflow-hidden rounded-xl bg-transparent',
+      onCommit: () => {
+        Promise.resolve(addToCart(pSnap, vSnap, qSnap, false)).catch(() => {});
+      },
+      onComplete: () => {
+        setBagSnapshot(null);
+        setCheckoutItem(expressItem);
+      },
+    });
+  };
+
+  const shareUrl = `${window.location.origin}/product/${encodeURIComponent(product.slug || slug)}`;
   const returnDays = getReturnDays(settings);
   const variantLabel = [selectedOpt1, selectedOpt2].filter(Boolean).join(' / ');
   const whatsappText = encodeURIComponent(
     `Assalam-o-Alaikum, I want to order ${product.title}${variantLabel ? ` (${variantLabel})` : ''} - ${formatMoney(price, 'PKR')}. Link: ${shareUrl} (${getReturnPolicyStatement(returnDays)})`
   );
+
+  const handleShareProduct = async () => {
+    try {
+      if (typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `${product.title} | Outfits By KD`,
+          text: `${product.title} — ${formatMoney(price, 'PKR')}`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    showToast(copied ? 'Product link copied' : 'Unable to copy product link', copied ? 'success' : 'error');
+  };
 
   return (
     <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 py-8 pb-28 space-y-14 lg:space-y-[80px]">
@@ -328,7 +464,7 @@ export function ProductPage({ slug }: { slug: string }) {
           Home
         </button>
         <span>/</span>
-        <button type="button" onClick={() => goBack('/collections/all')} className="hover:text-[#1F2937] cursor-pointer">
+        <button type="button" onClick={() => goBack('/shop')} className="hover:text-[#1F2937] cursor-pointer">
           {product.product_type}
         </button>
         <span>/</span>
@@ -339,7 +475,7 @@ export function ProductPage({ slug }: { slug: string }) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
         {/* Left: Zoomable Studio Viewer (PC hover-follow zoom, Mobile tap zoom + drag pan) */}
         <div className="lg:col-span-7 lg:sticky lg:top-24 space-y-4">
-          <div className="relative">
+          <div ref={viewerRef} className="relative">
             {(() => {
               const activeImgSrc = resolveCleanProductImageUrl(product.images[activeImageIdx]?.url);
               const isShoeProd =
@@ -358,7 +494,7 @@ export function ProductPage({ slug }: { slug: string }) {
                       ? 'drop-shadow(10px 16px 22px rgba(0, 0, 0, 0.16)) drop-shadow(3px 6px 10px rgba(0, 0, 0, 0.10))'
                       : 'none'
                   }
-                  surfaceClassName="border-[#E2E4E8] bg-[#EFEFF2]"
+                  surfaceClassName="border-0 bg-transparent"
                   paddingClassName={isShoeProd || isBagProd ? 'p-8 sm:p-12' : 'px-4 py-4'}
                   imgClassName={
                     isShoeProd ||
@@ -414,7 +550,7 @@ export function ProductPage({ slug }: { slug: string }) {
                   key={img.id || idx}
                   type="button"
                   onClick={() => setActiveImageIdx(idx)}
-                  className={`aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-lg border cursor-pointer bg-[#EFEFF2] transition-colors ${
+                  className={`aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-lg border cursor-pointer bg-transparent transition-colors ${
                     activeImageIdx === idx ? 'border-[#1F2937] ring-1 ring-[#1F2937]' : 'border-[#E2E4E8]'
                   }`}
                 >
@@ -439,8 +575,7 @@ export function ProductPage({ slug }: { slug: string }) {
               <span className="font-mono">{activeVariant?.sku}</span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-semibold text-[#1F2937] leading-tight">{product.title}</h1>
-            <div className="flex items-center justify-between pt-1">
-              <RatingStars rating={product.avg_rating || 0} count={reviews.length} />
+            <div className="space-y-2 pt-1">
               <div className="flex items-baseline gap-2.5 tabular-nums">
                 <span className="text-2xl font-semibold text-[#1F2937]">{formatMoney(price, currency)}</span>
                 {Boolean(compareAt && compareAt > price) && (
@@ -450,15 +585,28 @@ export function ProductPage({ slug }: { slug: string }) {
                   </>
                 )}
               </div>
+              <ProductStarRating
+                productKey={`product:${product.id}`}
+                numericProductId={product.id}
+                customerId={customer?.id ?? null}
+              />
             </div>
           </div>
 
           {/* Variants */}
           <div className="space-y-4">
-            {product.options[0] && (
-              <div className="space-y-2">
+            {hasOpt1 && product.options[0] && (
+              <div
+                className={`space-y-2 rounded-lg transition-colors ${
+                  optionPrompt && !selectedOpt1 ? 'border border-[#DC2626] bg-[#FEF2F2]/40 p-2.5' : ''
+                }`}
+              >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+                  <span
+                    className={`text-xs font-semibold uppercase tracking-wider ${
+                      optionPrompt && !selectedOpt1 ? 'text-[#DC2626]' : 'text-[#6B7280]'
+                    }`}
+                  >
                     {product.options[0].name}: <span className="text-[#1F2937]">{selectedOpt1}</span>
                   </span>
                   <button
@@ -477,7 +625,10 @@ export function ProductPage({ slug }: { slug: string }) {
                       <button
                         key={val}
                         type="button"
-                        onClick={() => setSelectedOpt1(val)}
+                        onClick={() => {
+                          setSelectedOpt1(val);
+                          if (!hasOpt2 || selectedOpt2) setOptionPrompt(false);
+                        }}
                         className={`min-w-[48px] rounded-lg px-3.5 py-2 text-xs font-medium border transition-colors cursor-pointer ${
                           selectedOpt1 === val
                             ? 'border-[#1F2937] bg-[#1F2937] text-white font-semibold'
@@ -494,9 +645,17 @@ export function ProductPage({ slug }: { slug: string }) {
               </div>
             )}
 
-            {product.options[1] && (
-              <div className="space-y-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
+            {hasOpt2 && product.options[1] && (
+              <div
+                className={`space-y-2 rounded-lg transition-colors ${
+                  optionPrompt && !selectedOpt2 ? 'border border-[#DC2626] bg-[#FEF2F2]/40 p-2.5' : ''
+                }`}
+              >
+                <span
+                  className={`text-xs font-semibold uppercase tracking-wider ${
+                    optionPrompt && !selectedOpt2 ? 'text-[#DC2626]' : 'text-[#6B7280]'
+                  }`}
+                >
                   {product.options[1].name}: <span className="text-[#1F2937]">{selectedOpt2}</span>
                 </span>
                 <div className="flex flex-wrap gap-2.5">
@@ -507,7 +666,10 @@ export function ProductPage({ slug }: { slug: string }) {
                       <button
                         key={val}
                         type="button"
-                        onClick={() => setSelectedOpt2(val)}
+                        onClick={() => {
+                          setSelectedOpt2(val);
+                          if (!hasOpt1 || selectedOpt1) setOptionPrompt(false);
+                        }}
                         className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium border cursor-pointer transition-colors ${
                           selectedOpt2 === val
                             ? 'border-[#1F2937] bg-[#F7F7F8] text-[#1F2937] font-semibold'
@@ -524,58 +686,33 @@ export function ProductPage({ slug }: { slug: string }) {
                 </div>
               </div>
             )}
-          </div>
 
-          {/* Stock Urgency & Fit Note */}
-          <div className="space-y-2">
-            <div className="text-xs font-medium">
-              {!inStock ? (
-                <span className="text-[#DC2626]">Sold out in this combination</span>
-              ) : stockCount <= 5 ? (
-                <span className="text-[#1F2937]">Only {stockCount} left in stock — ready to dispatch</span>
-              ) : (
-                <span className="text-[#15803D] inline-flex items-center gap-1.5">
-                  <Check className="h-3.5 w-3.5" />
-                  In stock &amp; ready for delivery all over Pakistan
-                </span>
-              )}
-            </div>
-            {product.fit_note && (
-              <p className="rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] px-3.5 py-2.5 text-xs text-[#6B7280] leading-relaxed">
-                <strong className="text-[#1F2937]">Fit Note:</strong> {product.fit_note}
+            {optionPrompt && (
+              <p role="alert" className="text-xs font-medium text-[#DC2626]">
+                {MISSING_OPTIONS_MESSAGE}
               </p>
             )}
           </div>
 
-          {/* Showcase-Matching Action Order: Shop Now (in-page checkout) + Add to Cart, WhatsApp underneath */}
+          {/* Action Buttons right after Size & Color selection: Shop Now + Add to Cart, WhatsApp underneath */}
           {inStock ? (
             <div className="border-t border-[#E8E8E8] pt-4 space-y-2.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!activeVariant) return;
-                    setCheckoutItem({
-                      product_id: product.id,
-                      variant_id: activeVariant.id,
-                      title: product.title,
-                      variant_title: variantLabel || 'Standard',
-                      sku: activeVariant.sku || `KD-${product.id}`,
-                      price,
-                      quantity,
-                      image: resolveCleanProductImageUrl(product.images[activeImageIdx]?.url || product.images[0]?.url),
-                      weight: activeVariant.weight || 0.6,
-                    });
-                  }}
-                  className="w-full min-h-[48px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-white hover:bg-[#374151] hover:border-[#374151] transition-colors cursor-pointer"
+                  disabled={Boolean(bagSnapshot)}
+                  onClick={() => handleShopNow()}
+                  className="w-full min-h-[48px] rounded-lg border border-[#1F2937] bg-[#1F2937] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-white hover:bg-[#374151] hover:border-[#374151] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Shop Now
+                  {bagSnapshot ? 'Packing...' : 'Shop Now'}
                 </button>
 
                 <button
                   type="button"
+                  disabled={Boolean(bagSnapshot)}
                   onClick={async () => {
                     if (!activeVariant) return;
+                    if (!validateProductSelection()) return;
                     await addToCart(product, activeVariant, quantity, false);
                     apiFetch('/api/cart/sync', {
                       method: 'POST',
@@ -595,7 +732,7 @@ export function ProductPage({ slug }: { slug: string }) {
                     }).catch(() => {});
                     showToast(`${product.title} added to cart`, 'success');
                   }}
-                  className="w-full min-h-[48px] rounded-lg inline-flex items-center justify-center gap-1.5 border border-[#1F2937] bg-white px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] transition-colors cursor-pointer"
+                  className="w-full min-h-[48px] rounded-lg inline-flex items-center justify-center gap-1.5 border border-[#1F2937] bg-white px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                   <span>Add to Cart</span>
@@ -606,6 +743,11 @@ export function ProductPage({ slug }: { slug: string }) {
                 href={`https://wa.me/${(settings?.whatsapp_number || '923709317114').replace(/[^0-9]/g, '')}?text=${whatsappText}`}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (!validateProductSelection()) {
+                    e.preventDefault();
+                  }
+                }}
                 className="w-full min-h-[46px] rounded-lg inline-flex items-center justify-center gap-2 border border-[#E8E8E8] bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#1F2937] hover:bg-[#F7F7F8] hover:border-[#D1D5DB] transition-colors"
               >
                 <MessageCircle className="h-4 w-4 text-[#15803D]" />
@@ -638,6 +780,27 @@ export function ProductPage({ slug }: { slug: string }) {
             </div>
           )}
 
+          {/* Stock Urgency & Fit Note (below action buttons) */}
+          <div className="space-y-2">
+            <div className="text-xs font-medium">
+              {!inStock ? (
+                <span className="text-[#DC2626]">Sold out in this combination</span>
+              ) : stockCount <= 5 ? (
+                <span className="text-[#1F2937]">Only {stockCount} left in stock — ready to dispatch</span>
+              ) : (
+                <span className="text-[#15803D] inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" />
+                  In stock &amp; ready for delivery all over Pakistan
+                </span>
+              )}
+            </div>
+            {product.fit_note && (
+              <p className="rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] px-3.5 py-2.5 text-xs text-[#6B7280] leading-relaxed">
+                <strong className="text-[#1F2937]">Fit Note:</strong> {product.fit_note}
+              </p>
+            )}
+          </div>
+
           {/* Secondary Actions: Wishlist, Share */}
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
@@ -651,10 +814,7 @@ export function ProductPage({ slug }: { slug: string }) {
             <span className="text-[#D1D5DB]">·</span>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(shareUrl);
-                showToast('Product link copied', 'success');
-              }}
+              onClick={handleShareProduct}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B7280] hover:text-[#1F2937] cursor-pointer"
             >
               <Share2 className="h-4 w-4" />
@@ -760,6 +920,7 @@ export function ProductPage({ slug }: { slug: string }) {
                   size="sm"
                   className="w-full"
                   onClick={async () => {
+                    if (!validateProductSelection()) return;
                     await addToCart(product, activeVariant, 1, false);
                     await addToCart(bundlePartner, partnerVariant, 1, true);
                     setAppliedDiscountCode('LOOK10');
@@ -779,7 +940,7 @@ export function ProductPage({ slug }: { slug: string }) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <div className="lg:col-span-4 space-y-4 rounded-xl border border-[#E8E8E8] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
             <h2 className="text-2xl font-semibold text-[#1F2937]">Client Reviews</h2>
-            <RatingStars rating={product.avg_rating || 0} count={reviews.length} />
+            <RatingStars rating={reviews.length > 0 ? product.avg_rating || 0 : 0} count={reviews.length} />
             <div className="space-y-2 pt-2">
               {breakdown.map((b) => {
                 const pct = reviews.length ? Math.round((b.count / reviews.length) * 100) : 0;
@@ -850,7 +1011,7 @@ export function ProductPage({ slug }: { slug: string }) {
                   {revPhotos.length > 0 && (
                     <div className="flex gap-2 mt-2">
                       {revPhotos.map((ph, idx) => (
-                        <img key={idx} src={ph} alt="Review preview" loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover border border-[#E8E8E8]" />
+                        <img key={idx} src={ph} alt="Review preview" width={56} height={56} loading="lazy" decoding="async" className="h-14 w-14 rounded-lg object-cover border border-[#E8E8E8]" />
                       ))}
                     </div>
                   )}
@@ -886,7 +1047,7 @@ export function ProductPage({ slug }: { slug: string }) {
                     {Array.isArray(rev.photos) && rev.photos.length > 0 && (
                       <div className="flex gap-2 pt-1">
                         {rev.photos.map((src, i) => (
-                          <img key={i} src={src} alt="Client review" loading="lazy" decoding="async" className="h-16 w-16 rounded-lg object-cover border border-[#E8E8E8]" />
+                          <img key={i} src={src} alt="Client review" width={64} height={64} loading="lazy" decoding="async" className="h-16 w-16 rounded-lg object-cover border border-[#E8E8E8]" />
                         ))}
                       </div>
                     )}
@@ -940,7 +1101,7 @@ export function ProductPage({ slug }: { slug: string }) {
       )}
 
       {/* Sticky Mobile Shop Now / Add to Cart Bar */}
-      <div className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-[#E8E8E8] bg-white px-4 py-2.5 flex items-center justify-between gap-3 no-print shadow-sm">
+      <div className="fixed bottom-0 inset-x-0 z-30 lg:hidden border-t border-[#E8E8E8] bg-white transform-gpu px-4 py-2.5 flex items-center justify-between gap-3 no-print shadow-sm">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-[#1F2937] truncate">{product.title}</p>
           <p className="text-xs font-mono text-[#1F2937] tabular-nums">{formatMoney(price, currency)}</p>
@@ -948,30 +1109,18 @@ export function ProductPage({ slug }: { slug: string }) {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            disabled={!inStock || !activeVariant}
-            onClick={() => {
-              if (!activeVariant) return;
-              setCheckoutItem({
-                product_id: product.id,
-                variant_id: activeVariant.id,
-                title: product.title,
-                variant_title: variantLabel || 'Standard',
-                sku: activeVariant.sku || `KD-${product.id}`,
-                price,
-                quantity,
-                image: resolveCleanProductImageUrl(product.images[activeImageIdx]?.url || product.images[0]?.url),
-                weight: activeVariant.weight || 0.6,
-              });
-            }}
+            disabled={!inStock || !activeVariant || Boolean(bagSnapshot)}
+            onClick={() => handleShopNow({ width: 240, height: 300, top: 120 })}
             className="rounded-lg border border-[#1F2937] bg-[#1F2937] px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-white disabled:opacity-50 cursor-pointer"
           >
-            {inStock ? 'Shop Now' : 'Sold Out'}
+            {!inStock ? 'Sold Out' : bagSnapshot ? 'Packing...' : 'Shop Now'}
           </button>
           <button
             type="button"
             disabled={!inStock || !activeVariant}
             onClick={async () => {
               if (!activeVariant) return;
+              if (!validateProductSelection()) return;
               await addToCart(product, activeVariant, quantity, false);
               showToast(`${product.title} added to cart`, 'success');
             }}
@@ -986,7 +1135,7 @@ export function ProductPage({ slug }: { slug: string }) {
       {/* Image Lightbox Modal */}
       <Modal open={lightboxOpen} onClose={() => setLightboxOpen(false)} title={product.title} maxWidth="max-w-4xl">
         <div
-          className={`relative w-full overflow-hidden rounded-xl border border-[#E2E4E8] bg-[#EFEFF2] select-none ${
+          className={`relative w-full overflow-hidden rounded-xl bg-transparent select-none ${
             product.product_type?.toLowerCase() === 'footwear' ||
             isFootwearImageUrl(resolveCleanProductImageUrl(product.images[activeImageIdx]?.url))
               ? 'aspect-[4/3] max-h-[72vh]'
@@ -1011,7 +1160,7 @@ export function ProductPage({ slug }: { slug: string }) {
                     ? 'drop-shadow(10px 16px 22px rgba(0, 0, 0, 0.16)) drop-shadow(3px 6px 10px rgba(0, 0, 0, 0.10))'
                     : 'none'
                 }
-                surfaceClassName="border-0 bg-[#EFEFF2]"
+                surfaceClassName="border-0 bg-transparent"
                 paddingClassName={isShoeProd || isBagProd ? 'p-8 sm:p-12' : 'px-4 py-4'}
                 imgClassName={
                   isShoeProd ||
@@ -1146,10 +1295,23 @@ export function ProductPage({ slug }: { slug: string }) {
         )}
       </Modal>
 
-      {/* In-Page Shopify-Style Checkout (no shopping bag animation) */}
+      <BagDropAnimationOverlay snapshot={bagSnapshot} />
+
+      {/* In-Page Shopify-Style Checkout */}
       <ShopifyCheckoutModal
         open={Boolean(checkoutItem)}
         item={checkoutItem}
+        onOrderPlaced={() => {
+          pendingTakenRef.current = null;
+        }}
+        onCancel={() => {
+          const pending = pendingTakenRef.current;
+          pendingTakenRef.current = null;
+          if (pending) {
+            releaseItemTaken(pending.takenKey);
+            removeFromCart(pending.variantId);
+          }
+        }}
         onClose={() => setCheckoutItem(null)}
       />
     </div>

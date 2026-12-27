@@ -16,6 +16,9 @@ export interface ShowcaseConfig {
   rotateHeading: string;
   rotateSubtitle: string;
   rotateEffectsEnabled: boolean;
+  showDressShowcase: boolean;
+  showShoeShowcase: boolean;
+  showRotateShowcase: boolean;
 }
 
 export const DEFAULT_SHOWCASE_CONFIG: ShowcaseConfig = {
@@ -29,6 +32,9 @@ export const DEFAULT_SHOWCASE_CONFIG: ShowcaseConfig = {
   rotateHeading: 'The Collection.',
   rotateSubtitle: 'Tap any card — it rotates to the front.',
   rotateEffectsEnabled: true,
+  showDressShowcase: true,
+  showShoeShowcase: true,
+  showRotateShowcase: true,
 };
 
 export const STARTER_SHOWCASE_SIDE_BY_KEY: Record<string, string> = {
@@ -74,6 +80,103 @@ async function loadInternalConfigRow<T extends Record<string, any>>(
   }
 }
 
+export const SHOWCASE_MAX_ITEMS = 50;
+
+export function generateShowcaseKey(base: string, isShoe: boolean | 'rotate' = false): string {
+  const isRotate = isShoe === 'rotate';
+  const shoeFlag = isShoe === true;
+  const fallback = shoeFlag ? 'shoe' : isRotate ? 'hoodie' : 'look';
+  const cleanBase = String(base || fallback)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || fallback;
+  const prefix =
+    shoeFlag && !cleanBase.startsWith('kd-shoe-')
+      ? 'kd-shoe-'
+      : isRotate && !cleanBase.startsWith('kd-rotate-')
+        ? 'kd-rotate-'
+        : '';
+  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix}${cleanBase}-${suffix}`;
+}
+
+export function isMissingSideImageColumnError(err: { message?: string } | null | undefined): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  return msg.includes('side_image') && (msg.includes('column') || msg.includes('schema cache') || msg.includes('does not exist'));
+}
+
+export async function safeShowcaseInsert(
+  db: ReturnType<typeof getSupabaseAdmin>,
+  payload: Record<string, any>
+): Promise<{ data: any; error: { message: string } | null }> {
+  const first = await db.from('showcase_items').insert(payload).select('*').maybeSingle();
+  if (!first.error) return { data: first.data, error: null };
+  if (isMissingSideImageColumnError(first.error) && 'side_image' in payload) {
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.side_image;
+    const retry = await db.from('showcase_items').insert(fallbackPayload).select('*').maybeSingle();
+    return { data: retry.data, error: retry.error };
+  }
+  return { data: null, error: first.error };
+}
+
+export async function safeShowcaseUpdate(
+  db: ReturnType<typeof getSupabaseAdmin>,
+  id: number,
+  payload: Record<string, any>
+): Promise<{ error: { message: string } | null }> {
+  const first = await db.from('showcase_items').update(payload).eq('id', id);
+  if (!first.error) return { error: null };
+  if (isMissingSideImageColumnError(first.error) && 'side_image' in payload) {
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.side_image;
+    const retry = await db.from('showcase_items').update(fallbackPayload).eq('id', id);
+    return { error: retry.error };
+  }
+  return { error: first.error };
+}
+
+export async function selectShowcaseItems(
+  db: ReturnType<typeof getSupabaseAdmin>,
+  opts: { onlyActive?: boolean; withProductJoin?: boolean } = {}
+): Promise<any[]> {
+  const baseCols = 'id, key, title, front_image, back_image, price, sale_price, fabric, sizes, description, is_center, product_id, sort_order, is_active';
+  const withSideCols = `${baseCols}, side_image`;
+  const candidates: Array<{ cols: string; hasJoin: boolean }> = [];
+  if (opts.withProductJoin) {
+    candidates.push({ cols: `${withSideCols}, products(status, deleted_at)`, hasJoin: true });
+    candidates.push({ cols: `${baseCols}, products(status, deleted_at)`, hasJoin: true });
+  }
+  candidates.push({ cols: withSideCols, hasJoin: false });
+  candidates.push({ cols: baseCols, hasJoin: false });
+
+  for (const cand of candidates) {
+    let q = db.from('showcase_items').select(cand.cols);
+    if (opts.onlyActive) q = q.eq('is_active', 1);
+    const res = await q.order('sort_order', { ascending: true }).order('id', { ascending: true });
+    if (!res.error && Array.isArray(res.data)) {
+      if (opts.withProductJoin && !cand.hasJoin) {
+        const items = res.data as any[];
+        const linkedIds = [...new Set(items.map((r) => Number(r.product_id || 0)).filter((id) => id > 0))];
+        const prodMap = new Map<number, { status?: string; deleted_at?: string | null }>();
+        if (linkedIds.length > 0) {
+          const prodRes = await db.from('products').select('id, status, deleted_at').in('id', linkedIds);
+          if (!prodRes.error && Array.isArray(prodRes.data)) {
+            for (const p of prodRes.data) prodMap.set(Number(p.id), p);
+          }
+        }
+        return items.map((r) => ({
+          ...r,
+          products: r.product_id ? prodMap.get(Number(r.product_id)) || null : null,
+        }));
+      }
+      return res.data as any[];
+    }
+  }
+  return [];
+}
+
 async function saveInternalConfigRow(
   env: Env,
   sectionType: string,
@@ -105,6 +208,12 @@ async function saveInternalConfigRow(
       })
       .eq('id', primaryId);
     if (updErr) throw new Error(updErr.message);
+    if (existingRows.length > 1) {
+      const staleIds = existingRows.slice(1).map((r: any) => r.id).filter(Boolean);
+      if (staleIds.length > 0) {
+        await db.from('homepage_sections').delete().in('id', staleIds);
+      }
+    }
   } else {
     const { error: insErr } = await db.from('homepage_sections').insert({
       type: sectionType,
@@ -159,6 +268,9 @@ export async function loadShowcaseConfig(env: Env): Promise<ShowcaseConfig> {
         typeof fromDb.rotateEffectsEnabled === 'boolean'
           ? fromDb.rotateEffectsEnabled
           : DEFAULT_SHOWCASE_CONFIG.rotateEffectsEnabled,
+      showDressShowcase: typeof fromDb.showDressShowcase === 'boolean' ? fromDb.showDressShowcase : DEFAULT_SHOWCASE_CONFIG.showDressShowcase,
+      showShoeShowcase: typeof fromDb.showShoeShowcase === 'boolean' ? fromDb.showShoeShowcase : DEFAULT_SHOWCASE_CONFIG.showShoeShowcase,
+      showRotateShowcase: typeof fromDb.showRotateShowcase === 'boolean' ? fromDb.showRotateShowcase : DEFAULT_SHOWCASE_CONFIG.showRotateShowcase,
     };
   }
   // Legacy fallback if older config.json exists in Storage
@@ -182,6 +294,9 @@ export async function loadShowcaseConfig(env: Env): Promise<ShowcaseConfig> {
             typeof parsed.rotateEffectsEnabled === 'boolean'
               ? parsed.rotateEffectsEnabled
               : DEFAULT_SHOWCASE_CONFIG.rotateEffectsEnabled,
+          showDressShowcase: typeof parsed.showDressShowcase === 'boolean' ? parsed.showDressShowcase : DEFAULT_SHOWCASE_CONFIG.showDressShowcase,
+          showShoeShowcase: typeof parsed.showShoeShowcase === 'boolean' ? parsed.showShoeShowcase : DEFAULT_SHOWCASE_CONFIG.showShoeShowcase,
+          showRotateShowcase: typeof parsed.showRotateShowcase === 'boolean' ? parsed.showRotateShowcase : DEFAULT_SHOWCASE_CONFIG.showRotateShowcase,
         };
       }
     }
@@ -195,16 +310,19 @@ export async function saveShowcaseConfig(env: Env, updates: Partial<ShowcaseConf
   const current = await loadShowcaseConfig(env);
   const next: ShowcaseConfig = {
     dressEyebrow: typeof updates.dressEyebrow === 'string' ? updates.dressEyebrow.trim() : current.dressEyebrow,
-    dressHeading: typeof updates.dressHeading === 'string' ? updates.dressHeading.trim() : current.dressHeading,
+    dressHeading: typeof updates.dressHeading === 'string' ? (updates.dressHeading.trim() || DEFAULT_SHOWCASE_CONFIG.dressHeading) : current.dressHeading,
     dressSubtitle: typeof updates.dressSubtitle === 'string' ? updates.dressSubtitle.trim() : current.dressSubtitle,
     shoeEyebrow: typeof updates.shoeEyebrow === 'string' ? updates.shoeEyebrow.trim() : current.shoeEyebrow,
-    shoeHeading: typeof updates.shoeHeading === 'string' ? updates.shoeHeading.trim() : current.shoeHeading,
+    shoeHeading: typeof updates.shoeHeading === 'string' ? (updates.shoeHeading.trim() || DEFAULT_SHOWCASE_CONFIG.shoeHeading) : current.shoeHeading,
     shoeSubtitle: typeof updates.shoeSubtitle === 'string' ? updates.shoeSubtitle.trim() : current.shoeSubtitle,
     rotateEyebrow: typeof updates.rotateEyebrow === 'string' ? updates.rotateEyebrow.trim() : current.rotateEyebrow,
-    rotateHeading: typeof updates.rotateHeading === 'string' ? updates.rotateHeading.trim() : current.rotateHeading,
+    rotateHeading: typeof updates.rotateHeading === 'string' ? (updates.rotateHeading.trim() || DEFAULT_SHOWCASE_CONFIG.rotateHeading) : current.rotateHeading,
     rotateSubtitle: typeof updates.rotateSubtitle === 'string' ? updates.rotateSubtitle.trim() : current.rotateSubtitle,
     rotateEffectsEnabled:
       typeof updates.rotateEffectsEnabled === 'boolean' ? updates.rotateEffectsEnabled : current.rotateEffectsEnabled,
+    showDressShowcase: typeof updates.showDressShowcase === 'boolean' ? updates.showDressShowcase : current.showDressShowcase,
+    showShoeShowcase: typeof updates.showShoeShowcase === 'boolean' ? updates.showShoeShowcase : current.showShoeShowcase,
+    showRotateShowcase: typeof updates.showRotateShowcase === 'boolean' ? updates.showRotateShowcase : current.showRotateShowcase,
   };
   if (!isSupabaseConfigured(env)) return next;
   await saveInternalConfigRow(env, 'showcase_config', 'Showcase Config', next, 999);
@@ -256,118 +374,22 @@ export async function saveShowcaseSideMap(env: Env, updates: Record<string, stri
   await saveInternalConfigRow(env, 'showcase_side_images', 'Showcase Side Images', next, 997);
 }
 
-function normalizeImgUrl(url: unknown): string {
-  return typeof url === 'string' ? url.trim() : '';
-}
-
-function stripUrlQueryAndHash(url: string): string {
-  return url.split('#')[0].split('?')[0].trim();
-}
-
-export function isDistinctImageUrl(candidate: unknown, front: unknown): boolean {
-  const c = normalizeImgUrl(candidate);
-  const f = normalizeImgUrl(front);
-  if (!c) return false;
-  if (!f) return true;
-  return stripUrlQueryAndHash(c) !== stripUrlQueryAndHash(f);
-}
-
-export async function loadProductSideFallbackMap(
-  env: Env,
-  rows: Array<{ product_id?: number | null; front_image?: string; side_image?: string; products?: { back_image?: string | null } | null }>,
-  sideMap: Record<string, string>
-): Promise<Record<number, string>> {
-  const out: Record<number, string> = {};
-  if (!isSupabaseConfigured(env) || !rows.length) return out;
-
-  const needIds = new Set<number>();
-  for (const r of rows) {
-    const pid = Number(r.product_id || 0);
-    if (pid <= 0) continue;
-    const front = normalizeImgUrl(r.front_image);
-    const hasDistinct =
-      isDistinctImageUrl(r.side_image, front) ||
-      isDistinctImageUrl((r as any).key ? sideMap[String((r as any).key)] : '', front) ||
-      isDistinctImageUrl(r.products?.back_image, front);
-    if (!hasDistinct) {
-      needIds.add(pid);
-    }
-  }
-
-  if (needIds.size === 0) return out;
-
-  try {
-    const db = getSupabaseAdmin(env);
-    const ids = [...needIds];
-    const [prodRes, imgRes] = await Promise.all([
-      db.from('products').select('id, front_image, back_image').in('id', ids),
-      db.from('product_images').select('product_id, url, position').in('product_id', ids).order('position', { ascending: true }),
-    ]);
-
-    const frontById = new Map<number, string>();
-    if (!prodRes.error && Array.isArray(prodRes.data)) {
-      for (const p of prodRes.data) {
-        const pid = Number(p.id);
-        const pf = normalizeImgUrl(p.front_image);
-        const pb = normalizeImgUrl(p.back_image);
-        if (pf) frontById.set(pid, pf);
-        if (pb && isDistinctImageUrl(pb, pf)) {
-          out[pid] = pb;
-        }
-      }
-    }
-
-    if (!imgRes.error && Array.isArray(imgRes.data)) {
-      const grouped = new Map<number, string[]>();
-      for (const im of imgRes.data) {
-        const pid = Number(im.product_id);
-        const u = normalizeImgUrl(im.url);
-        if (!u) continue;
-        const arr = grouped.get(pid) || [];
-        arr.push(u);
-        grouped.set(pid, arr);
-      }
-      for (const [pid, urls] of grouped.entries()) {
-        if (out[pid]) continue;
-        const refFront = frontById.get(pid) || urls[0] || '';
-        const distinct = urls.find((u) => isDistinctImageUrl(u, refFront));
-        if (distinct) out[pid] = distinct;
-      }
-    }
-  } catch {
-    // Non-fatal fallback lookup
-  }
-
-  return out;
-}
-
 export function resolveShowcaseSideImage(
-  row: {
-    key?: string;
-    side_image?: string;
-    back_image?: string;
-    front_image?: string;
-    products?: { back_image?: string | null } | null;
-  },
-  sideMap: Record<string, string>,
-  fallbackProductSide?: string | null
+  row: { key?: string; side_image?: string; back_image?: string; front_image?: string },
+  sideMap: Record<string, string>
 ): string {
-  const front = normalizeImgUrl(row.front_image);
   const k = String(row.key || '').trim();
+  const front = typeof row.front_image === 'string' ? row.front_image.trim() : '';
+  const fromRow = typeof row.side_image === 'string' ? row.side_image.trim() : '';
+  const fromMap = k && typeof sideMap[k] === 'string' ? sideMap[k].trim() : '';
+  const fromBack = typeof row.back_image === 'string' ? row.back_image.trim() : '';
 
-  const candidates = [
-    normalizeImgUrl(row.side_image),
-    k ? normalizeImgUrl(sideMap[k]) : '',
-    normalizeImgUrl(row.products?.back_image),
-    normalizeImgUrl(fallbackProductSide),
-    normalizeImgUrl(row.back_image),
-  ].filter(Boolean);
+  // Prefer any valid side image that is genuinely distinct from front_image
+  if (fromRow && fromRow !== front) return fromRow;
+  if (fromMap && fromMap !== front) return fromMap;
+  if (fromBack && fromBack !== front) return fromBack;
 
-  // Always prefer a real side image that is genuinely different from front_image
-  const distinct = candidates.find((url) => isDistinctImageUrl(url, front));
-  if (distinct) return distinct;
-
-  return candidates[0] || front;
+  return fromRow || fromMap || fromBack || front;
 }
 
 export async function hydrateProducts(env: Env, products: any[]): Promise<any[]> {
@@ -423,14 +445,91 @@ export async function hydrateProducts(env: Env, products: any[]): Promise<any[]>
     varMap.set(v.product_id, arr);
   }
 
-  return products.map((p) => ({
-    ...p,
-    tags: safeJsonParse<string[]>(p.tags, []),
-    colors: safeJsonParse<string[]>(p.colors, []),
-    images: imgMap.get(p.id) || [],
-    options: optMap.get(p.id) || [],
-    variants: varMap.get(p.id) || [],
-  }));
+  return products.map((p) => {
+    const pImages = imgMap.get(p.id) || [];
+    const front = String(p.front_image || pImages[0]?.url || '').trim();
+    const backRaw = String(p.back_image || '').trim();
+    const secondImg = String(pImages[1]?.url || '').trim();
+    const sideImage =
+      backRaw && backRaw !== front
+        ? backRaw
+        : secondImg && secondImg !== front
+          ? secondImg
+          : backRaw || secondImg || front;
+    return {
+      ...p,
+      side_image: sideImage,
+      tags: safeJsonParse<string[]>(p.tags, []),
+      colors: safeJsonParse<string[]>(p.colors, []),
+      sizes: Array.isArray(p.sizes) ? p.sizes : safeJsonParse<string[]>(p.sizes, []),
+      images: pImages,
+      options: optMap.get(p.id) || [],
+      variants: varMap.get(p.id) || [],
+    };
+  });
+}
+
+function dedupeStrings(values: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const val of values) {
+    const s = String(val ?? '').trim();
+    if (!s) continue;
+    const key = s.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out;
+}
+
+export function extractProductSizes(hydrated: any): string[] {
+  if (!hydrated) return [];
+  const options = Array.isArray(hydrated.options) ? hydrated.options : [];
+  const sizeOpt = options.find((op: any) => /\b(size|sizing|eu|uk|us)\b/i.test(String(op?.name || '')));
+  if (sizeOpt && Array.isArray(sizeOpt.values) && sizeOpt.values.length > 0) {
+    return dedupeStrings(sizeOpt.values);
+  }
+  const inlineSizes = Array.isArray(hydrated.sizes)
+    ? hydrated.sizes
+    : safeJsonParse<string[]>(hydrated.sizes, []);
+  if (inlineSizes.length > 0) return dedupeStrings(inlineSizes);
+  // Fallback to first option only if it is not a color option
+  const firstOpt = options[0];
+  if (firstOpt && !/\b(colou?r|shade|tone|finish)\b/i.test(String(firstOpt?.name || '')) && Array.isArray(firstOpt.values) && firstOpt.values.length > 0) {
+    return dedupeStrings(firstOpt.values);
+  }
+  return [];
+}
+
+export function extractProductColors(hydrated: any): string[] {
+  if (!hydrated) return [];
+  const inlineColors = Array.isArray(hydrated.colors)
+    ? hydrated.colors
+    : safeJsonParse<string[]>(hydrated.colors, []);
+  const options = Array.isArray(hydrated.options) ? hydrated.options : [];
+  const colorOptValues: unknown[] = [];
+  for (const op of options) {
+    if (/\b(colou?r|shade|tone|finish)\b/i.test(String(op?.name || '')) && Array.isArray(op?.values)) {
+      colorOptValues.push(...op.values);
+    }
+  }
+  return dedupeStrings([...inlineColors, ...colorOptValues]);
+}
+
+export async function loadLinkedShowcaseProducts(env: Env, rows: any[]): Promise<Map<number, any>> {
+  const map = new Map<number, any>();
+  if (!isSupabaseConfigured(env) || !Array.isArray(rows) || rows.length === 0) return map;
+  const linkedIds = [...new Set(rows.map((r) => Number(r?.product_id || 0)).filter((id) => Number.isFinite(id) && id > 0))];
+  if (linkedIds.length === 0) return map;
+  const db = getSupabaseAdmin(env);
+  const { data, error } = await db.from('products').select('*').in('id', linkedIds);
+  if (error || !Array.isArray(data) || data.length === 0) return map;
+  const hydratedList = await hydrateProducts(env, data);
+  for (const hp of hydratedList) {
+    map.set(Number(hp.id), hp);
+  }
+  return map;
 }
 
 export async function getAllSettings(env: Env): Promise<Record<string, any>> {

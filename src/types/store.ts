@@ -79,8 +79,10 @@ export interface HeroSlide {
   fit: 'cover' | 'contain';
   focalX: number;
   focalY: number;
-  mobileFocalX?: number;
-  mobileFocalY?: number;
+  focalXDesktop?: number;
+  focalYDesktop?: number;
+  focalXMobile?: number;
+  focalYMobile?: number;
   overlayColor: string;
   overlayOpacity: number;
   eyebrow: string;
@@ -221,6 +223,15 @@ export interface ShippingZone {
   free_shipping_above: number;
   estimated_days: string;
   is_active: number;
+}
+
+export interface SaleHighlight {
+  id: number;
+  title: string;
+  slug: string;
+  price: number;
+  compare_at_price: number;
+  discountPct: number;
 }
 
 export interface CartItem {
@@ -401,6 +412,13 @@ export interface StaffUser {
   permissions: string[];
   is_active: number;
   created_at: string;
+  invitation_status?: 'pending' | 'sent' | 'accepted' | 'expired' | 'failed';
+  invitation_provider?: string;
+  invitation_error?: string;
+  invitation_expires_at?: string | null;
+  invitation_sent_at?: string | null;
+  invitation_accepted_at?: string | null;
+  invitation_attempts?: number;
 }
 
 export interface AdminCategory {
@@ -417,6 +435,7 @@ export interface AdminShowcaseItem {
   id: number;
   key: string;
   product_id?: number | null;
+  product_type?: string;
   title: string;
   front_image: string;
   back_image: string;
@@ -425,6 +444,9 @@ export interface AdminShowcaseItem {
   sale_price: number | null;
   fabric: string;
   sizes: string[];
+  colors?: string[];
+  options?: ProductOption[];
+  variants?: ProductVariant[];
   description: string;
   is_active: number;
   is_center: number;
@@ -434,6 +456,7 @@ export interface AdminShowcaseItem {
 export interface ShowcaseDress {
   id: string;
   productId?: number | null;
+  productType?: string;
   name: string;
   frontImage: string;
   backImage: string;
@@ -443,6 +466,9 @@ export interface ShowcaseDress {
   compareAtPrice?: number | null;
   fabric: string;
   sizes: string[];
+  colors?: string[];
+  options?: ProductOption[];
+  variants?: ProductVariant[];
   description: string;
   isDefaultCenter?: boolean;
 }
@@ -458,4 +484,7 @@ export interface ShowcaseConfig {
   rotateHeading?: string;
   rotateSubtitle?: string;
   rotateEffectsEnabled?: boolean;
+  showDressShowcase?: boolean;
+  showShoeShowcase?: boolean;
+  showRotateShowcase?: boolean;
 }

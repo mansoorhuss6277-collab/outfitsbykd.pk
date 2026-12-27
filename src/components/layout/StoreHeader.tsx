@@ -1,14 +1,92 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Heart, Menu, Search, ShoppingBag, User, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import { ProductImage } from '../ui/DesignSystem';
+import { getReturnDays } from '../../utils/returnPolicy';
 import { normalizeSocialUrl } from '../../utils/themeDefaults';
 import type { MenuItem } from '../../types/store';
+
+interface AnnouncementSlide {
+  key: string;
+  text: string;
+  href?: string;
+}
+
+const RotatingAnnouncementBar = React.memo(function RotatingAnnouncementBar({
+  slides,
+  bgColor,
+  textColor,
+  onNavigate,
+  onDismiss,
+}: {
+  slides: AnnouncementSlide[];
+  bgColor: string;
+  textColor: string;
+  onNavigate: (url: string) => void;
+  onDismiss: () => void;
+}) {
+  const [barPaused, setBarPaused] = useState(false);
+  const [announcementIdx, setAnnouncementIdx] = useState(0);
+
+  useEffect(() => {
+    setAnnouncementIdx((prev) => (prev >= slides.length ? 0 : prev));
+  }, [slides.length]);
+
+  useEffect(() => {
+    if (barPaused || slides.length <= 1) return;
+    const id = window.setInterval(() => {
+      setAnnouncementIdx((prev) => (prev + 1) % slides.length);
+    }, 4200);
+    return () => window.clearInterval(id);
+  }, [barPaused, slides.length]);
+
+  const activeSlide = slides[announcementIdx % slides.length] || slides[0];
+  if (!activeSlide) return null;
+
+  return (
+    <div
+      className="relative flex h-8 items-center justify-center border-b border-[#E8E8E8] px-9 text-[11px] font-medium tracking-[0.06em] overflow-hidden"
+      style={{ backgroundColor: bgColor, color: textColor }}
+      onMouseEnter={() => setBarPaused(true)}
+      onMouseLeave={() => setBarPaused(false)}
+      onFocus={() => setBarPaused(true)}
+      onBlur={() => setBarPaused(false)}
+    >
+      {activeSlide.href ? (
+        <button
+          key={activeSlide.key}
+          type="button"
+          onClick={() => onNavigate(activeSlide.href!)}
+          className="truncate whitespace-nowrap text-center hover:underline underline-offset-2 cursor-pointer transition-opacity duration-300"
+        >
+          {activeSlide.text}
+        </button>
+      ) : (
+        <p
+          key={activeSlide.key}
+          className="truncate whitespace-nowrap text-center transition-opacity duration-300"
+        >
+          {activeSlide.text}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss announcement"
+        className="absolute right-2.5 rounded p-1 text-current opacity-75 hover:opacity-100 transition-opacity cursor-pointer"
+      >
+        <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+      </button>
+    </div>
+  );
+});
 
 export function StoreHeader() {
   const {
     settings,
     menus,
+    shippingZones,
+    saleHighlights,
     routePath,
     navigate,
     cartCount,
@@ -23,33 +101,100 @@ export function StoreHeader() {
   const [megaOpenId, setMegaOpenId] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileAccordionId, setMobileAccordionId] = useState<number | null>(null);
-  const [failedLogoUrl, setFailedLogoUrl] = useState<string>('');
-  const headerLogoUrl = String(settings?.logo_url || '').trim();
-  const showHeaderLogo = Boolean(headerLogoUrl && headerLogoUrl !== failedLogoUrl);
+  const [logoImgError, setLogoImgError] = useState(false);
+
+  const logoUrl = String(settings?.logo_url || '').trim();
+  useEffect(() => {
+    setLogoImgError(false);
+  }, [logoUrl]);
+
+  const topSentinelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (typeof IntersectionObserver === 'undefined') return;
-    const sentinel = document.createElement('div');
-    sentinel.setAttribute('aria-hidden', 'true');
-    sentinel.style.cssText = 'position:absolute;top:12px;left:0;width:1px;height:1px;pointer-events:none;';
-    document.body.appendChild(sentinel);
+    const el = topSentinelRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
-        setScrolled(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+        setScrolled(!entry.isIntersecting);
       },
       { threshold: 0 }
     );
-    io.observe(sentinel);
-    return () => {
-      io.disconnect();
-      sentinel.remove();
-    };
+    io.observe(el);
+    return () => io.disconnect();
   }, []);
 
-  const announcementMessage =
-    settings?.announcement_messages?.[0] || 'Delivery All Over Pakistan | Easy 7-Day Exchange';
+  const announcementSlides = useMemo<AnnouncementSlide[]>(() => {
+    const slides: AnnouncementSlide[] = [];
+    const seen = new Set<string>();
+    const pushSlide = (key: string, rawText: string, href?: string) => {
+      const text = String(rawText || '').trim();
+      if (!text) return;
+      const norm = text.toLowerCase();
+      if (seen.has(norm)) return;
+      seen.add(norm);
+      slides.push({ key, text, href });
+    };
+
+    // 1. Admin-configured announcements (big announcements, promos, free delivery offer, etc.)
+    const customMessages = Array.isArray(settings?.announcement_messages)
+      ? settings.announcement_messages.map((m) => String(m || '').trim()).filter(Boolean)
+      : [];
+    customMessages.forEach((msg, idx) => {
+      pushSlide(`custom-${idx}`, msg);
+    });
+
+    // 2. Free delivery offer (auto-added when enabled and not already mentioned)
+    const hasFreeDeliveryMention = slides.some((s) => /free\s+(nationwide\s+|express\s+|standard\s+)?(delivery|shipping)/i.test(s.text));
+    if (!hasFreeDeliveryMention) {
+      const activeThresholds = (shippingZones || [])
+        .filter((z) => z.is_active !== 0 && Number(z.free_shipping_above) > 0)
+        .map((z) => Number(z.free_shipping_above));
+      const threshold =
+        activeThresholds.length > 0
+          ? Math.min(...activeThresholds)
+          : Number(settings?.free_shipping_threshold || 0);
+      if (threshold > 0) {
+        pushSlide(
+          'free-delivery',
+          `Free nationwide delivery on orders over PKR ${Math.round(threshold).toLocaleString('en-PK')}`,
+          '/shipping'
+        );
+      }
+    }
+
+    // 3. Return & exchange sentence (always rotates in if not already mentioned)
+    const hasReturnMention = slides.some((s) => /\b(return|exchange)\b/i.test(s.text));
+    if (!hasReturnMention) {
+      const returnDays = getReturnDays(settings);
+      pushSlide(
+        'return-policy',
+        `Easy ${returnDays}-day return & exchange policy on all orders`,
+        '/returns'
+      );
+    }
+
+    // 4. Live product/jacket sale announcements (auto-detected from active products on sale)
+    for (const sale of saleHighlights || []) {
+      const cleanTitle = String(sale?.title || '').trim();
+      const cleanSlug = String(sale?.slug || '').trim();
+      if (!cleanTitle || !cleanSlug) continue;
+      const pct = Number(sale.discountPct || 0);
+      const label =
+        pct > 0
+          ? `Sale Live: ${pct}% OFF on ${cleanTitle} — Shop Now`
+          : `On Sale Now: ${cleanTitle} — Shop Now`;
+      pushSlide(`sale-${sale.id}`, label, `/product/${encodeURIComponent(cleanSlug)}`);
+    }
+
+    if (slides.length === 0) {
+      pushSlide('fallback', 'Delivery All Over Pakistan | Easy 7-Day Exchange', '/shop');
+    }
+
+    return slides;
+  }, [settings, shippingZones, saleHighlights]);
+
   const currentPathname = (routePath.split('?')[0] || '/').replace(/\/+$/, '') || '/';
 
   const isNavActive = (url: string) => {
@@ -57,11 +202,25 @@ export function StoreHeader() {
     if (target === '/' || target === '/index.html') {
       return currentPathname === '/' || currentPathname === '/index.html';
     }
-    if (target === '/collections/all') {
+    if (target === '/collections/new-arrivals' || target === '/collection/new-arrivals') {
       return (
+        currentPathname === '/collection/new-arrivals' ||
+        currentPathname === '/collections/new-arrivals'
+      );
+    }
+    if (target === '/collections/all' || target === '/shop') {
+      return (
+        currentPathname === '/shop' ||
         currentPathname === '/collections/all' ||
+        (currentPathname.startsWith('/collection/') && currentPathname !== '/collection/new-arrivals') ||
         (currentPathname.startsWith('/collections/') && currentPathname !== '/collections/new-arrivals')
       );
+    }
+    if (target === '/contact' || target === '/pages/contact') {
+      return currentPathname === '/contact' || currentPathname === '/pages/contact';
+    }
+    if (target === '/track-order' || target === '/track') {
+      return currentPathname === '/track-order' || currentPathname === '/track';
     }
     return currentPathname === target || currentPathname.startsWith(`${target}/`);
   };
@@ -69,10 +228,10 @@ export function StoreHeader() {
   const navItems = React.useMemo(() => {
     const defaultItems: MenuItem[] = [
       { id: -1, menu_id: 0, parent_id: null, label: 'Home', url: '/', position: 1, featured_image: null },
-      { id: -2, menu_id: 0, parent_id: null, label: 'New In', url: '/collections/new-arrivals', position: 2, featured_image: null },
-      { id: -3, menu_id: 0, parent_id: null, label: 'Collections', url: '/collections/all', position: 3, featured_image: null },
-      { id: -4, menu_id: 0, parent_id: null, label: 'Contact', url: '/pages/contact', position: 4, featured_image: null },
-      { id: -5, menu_id: 0, parent_id: null, label: 'Track Order', url: '/track', position: 5, featured_image: null },
+      { id: -2, menu_id: 0, parent_id: null, label: 'New In', url: '/collection/new-arrivals', position: 2, featured_image: null },
+      { id: -3, menu_id: 0, parent_id: null, label: 'Collections', url: '/shop', position: 3, featured_image: null },
+      { id: -4, menu_id: 0, parent_id: null, label: 'Contact', url: '/contact', position: 4, featured_image: null },
+      { id: -5, menu_id: 0, parent_id: null, label: 'Track Order', url: '/track-order', position: 5, featured_image: null },
       { id: -6, menu_id: 0, parent_id: null, label: 'Journal', url: '/blog', position: 6, featured_image: null },
     ];
     const raw = menus.header || [];
@@ -93,7 +252,20 @@ export function StoreHeader() {
   const handleLink = (url: string) => {
     setMegaOpenId(null);
     setMobileMenuOpen(false);
-    navigate(url);
+    const cleaned = String(url || '').trim() || '/';
+    if (/^(https?:\/\/|mailto:|tel:)/i.test(cleaned)) {
+      const link = document.createElement('a');
+      link.href = cleaned;
+      if (/^https?:\/\//i.test(cleaned)) {
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      }
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    navigate(cleaned);
   };
 
   const announcementEnabled = settings?.announcement_config?.enabled !== false;
@@ -113,69 +285,35 @@ export function StoreHeader() {
   );
 
   return (
-    <div className="sticky top-0 z-40 no-print">
-      {/* Clean Top Announcement Bar with Social Icons on Desktop */}
-      {announcementEnabled && !barDismissed && (
-        <div
-          className="relative flex h-8 items-center justify-center border-b border-[#E8E8E8] px-9 md:px-28 text-[11px] font-medium tracking-[0.06em]"
-          style={{ backgroundColor: announcementBg, color: announcementText }}
-        >
-          <div className="hidden md:flex items-center gap-2.5 absolute left-4">
-            <a
-              href={instagramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Instagram"
-              className="text-current opacity-75 hover:opacity-100 transition-opacity"
-            >
-              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.75">
-                <rect x="3" y="3" width="18" height="18" rx="4" />
-                <circle cx="12" cy="12" r="4" />
-                <circle cx="17.5" cy="6.5" r="0.8" fill="currentColor" />
-              </svg>
-            </a>
-            <a
-              href={facebookUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Facebook"
-              className="text-current opacity-75 hover:opacity-100 transition-opacity"
-            >
-              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.75">
-                <path d="M15 3h-3a4 4 0 0 0-4 4v3H5v4h3v7h4v-7h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
-              </svg>
-            </a>
-            <a
-              href={tiktokUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="TikTok"
-              className="text-current opacity-75 hover:opacity-100 transition-opacity"
-            >
-              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5" />
-              </svg>
-            </a>
-          </div>
-          <p className="truncate whitespace-nowrap text-center">{announcementMessage}</p>
-          <button
-            type="button"
-            onClick={() => setBarDismissed(true)}
-            aria-label="Dismiss announcement"
-            className="absolute right-2.5 rounded p-1 text-current opacity-75 hover:opacity-100 transition-opacity cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-          </button>
-        </div>
-      )}
+    <>
+      <div
+        ref={topSentinelRef}
+        aria-hidden="true"
+        className="h-3 w-full pointer-events-none -mb-3 no-print"
+      />
+      <div className="sticky top-0 z-40 no-print transform-gpu">
+        {/* Rotating Top Announcement Bar (Free Delivery, Return Policy, Big Announcements & Active Sales) */}
+        {announcementEnabled && !barDismissed && (
+          <RotatingAnnouncementBar
+            slides={announcementSlides}
+            bgColor={announcementBg}
+            textColor={announcementText}
+            onNavigate={handleLink}
+            onDismiss={() => setBarDismissed(true)}
+          />
+        )}
 
-      {/* White Boutique Header */}
-      <header
-        className={`relative border-b border-[#E8E8E8] transition-colors duration-200 ${
-          scrolled ? 'bg-white md:bg-white/95 md:backdrop-blur-md shadow-[0_2px_12px_rgba(0,0,0,0.03)]' : 'bg-white'
-        }`}
-        onMouseLeave={() => setMegaOpenId(null)}
-      >
+        {/* White Boutique Header */}
+        <header
+          className="relative border-b border-[#E8E8E8] bg-white"
+          onMouseLeave={() => setMegaOpenId(null)}
+        >
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-x-0 top-full h-3 bg-gradient-to-b from-black/[0.045] to-transparent transition-opacity duration-200 ${
+              scrolled ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
         <div className="mx-auto grid grid-cols-[44px_1fr_auto] items-center gap-2.5 px-3.5 h-[62px] md:flex md:h-16 md:max-w-[1440px] md:items-center md:justify-between md:gap-4 lg:gap-7 md:px-[24px]">
           {/* Mobile menu trigger */}
           <button
@@ -194,15 +332,16 @@ export function StoreHeader() {
               onClick={() => handleLink('/')}
               className="inline-flex items-center gap-2 md:gap-2.5 min-w-0 text-left cursor-pointer group"
             >
-              {showHeaderLogo ? (
+              {logoUrl && !logoImgError ? (
                 <img
-                  src={headerLogoUrl}
+                  src={logoUrl}
                   alt={settings?.logo_text || 'Outfits By KD'}
-                  width={36}
+                  width={112}
                   height={36}
-                  onError={() => setFailedLogoUrl(headerLogoUrl)}
+                  referrerPolicy="no-referrer"
                   decoding="async"
-                  className="h-8 w-8 md:h-9 md:w-9 shrink-0 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
+                  onError={() => setLogoImgError(true)}
+                  className="h-9 w-auto max-w-[112px] shrink-0 rounded-md object-contain bg-transparent"
                 />
               ) : (
                 <span className="keep-round flex h-8 w-8 shrink-0 items-center justify-center border border-[#E8E8E8] bg-[#1F2937] text-xs font-semibold tracking-wider text-white group-hover:bg-[#374151] transition-colors">
@@ -329,7 +468,7 @@ export function StoreHeader() {
                           className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-[#E8E8E8] bg-[#F7F7F8] text-left cursor-pointer"
                         >
                           <ProductImage src={feat.featured_image} alt={feat.label} className="h-full w-full transition-transform duration-500 group-hover:scale-105" />
-                          <div className="absolute inset-x-0 bottom-0 bg-white/95 md:bg-white/90 md:backdrop-blur-xs border-t border-[#E8E8E8] px-3.5 py-2.5">
+                          <div className="absolute inset-x-0 bottom-0 bg-white/90 md:backdrop-blur-xs border-t border-[#E8E8E8] px-3.5 py-2.5">
                             <span className="text-xs font-semibold text-[#1F2937]">
                               {feat.label}
                             </span>
@@ -346,19 +485,21 @@ export function StoreHeader() {
 
       {/* Mobile Slide-In Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden bg-black/40">
+        <div className="fixed inset-0 z-50 flex md:hidden bg-black/35">
           <div className="w-80 max-w-[85vw] bg-white h-full flex flex-col border-r border-[#E8E8E8] shadow-xl">
             <div className="flex items-center justify-between border-b border-[#E8E8E8] px-5 py-4">
               <span className="inline-flex items-center gap-2 text-sm font-semibold tracking-wider text-[#1F2937]">
-                {showHeaderLogo ? (
+                {logoUrl && !logoImgError ? (
                   <img
-                    src={headerLogoUrl}
+                    src={logoUrl}
                     alt={settings?.logo_text || 'Outfits By KD'}
-                    width={32}
+                    width={100}
                     height={32}
-                    onError={() => setFailedLogoUrl(headerLogoUrl)}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
                     decoding="async"
-                    className="h-8 w-8 rounded-lg object-contain border border-[#E8E8E8] bg-white p-0.5"
+                    onError={() => setLogoImgError(true)}
+                    className="h-8 w-auto max-w-[100px] rounded-md object-contain"
                   />
                 ) : (
                   <span className="keep-round flex h-7 w-7 items-center justify-center bg-[#1F2937] text-[11px] text-white">
@@ -495,5 +636,6 @@ export function StoreHeader() {
         </div>
       )}
     </div>
+    </>
   );
 }

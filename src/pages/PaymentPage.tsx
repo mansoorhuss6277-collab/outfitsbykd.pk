@@ -361,7 +361,7 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
               required
               value={verifyEmail}
               onChange={(e) => setVerifyEmail(e.target.value)}
-              placeholder="ayesha@example.pk"
+              placeholder="name@example.com"
             />
             <Input
               label="Mobile Number (03XXXXXXXXX)"
@@ -390,7 +390,7 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
         </h1>
         <p className="text-sm text-[#6B7280]">{errorMessage || 'Unable to access payment details for this order.'}</p>
         <div className="flex justify-center gap-3 pt-2">
-          <Button onClick={() => navigate('/track')}>Track Order</Button>
+          <Button onClick={() => navigate('/track-order')}>Track Order</Button>
           <Button variant="outline" onClick={() => navigate('/')}>
             Return Home
           </Button>
@@ -499,8 +499,8 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
               </div>
             </div>
             <div className="flex flex-wrap gap-3 pt-2">
-              <Button onClick={() => navigate('/track')}>Track Order Status</Button>
-              <Button variant="outline" onClick={() => navigate('/collections/all')}>
+              <Button onClick={() => navigate('/track-order')}>Track Order Status</Button>
+              <Button variant="outline" onClick={() => navigate('/shop')}>
                 Continue Shopping
               </Button>
             </div>
@@ -526,6 +526,8 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
                 <img
                   src={order.payment_proof_signed_url}
                   alt="Uploaded payment receipt"
+                  width={320}
+                  height={224}
                   loading="lazy"
                   decoding="async"
                   className="w-full max-h-56 object-contain rounded border border-[#E8E8E8]"
@@ -542,7 +544,7 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
                 <MessageCircle className="h-4 w-4" />
                 <span>Message Support on WhatsApp</span>
               </a>
-              <Button variant="outline" onClick={() => navigate('/track')}>
+              <Button variant="outline" onClick={() => navigate('/track-order')}>
                 Track Order
               </Button>
             </div>
@@ -556,7 +558,7 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
             <p className="text-[#1F2937]">
               This order is no longer active because the 24-hour payment deadline passed or the order was cancelled. Please place a fresh order if you still wish to purchase.
             </p>
-            <Button onClick={() => navigate('/collections/all')}>Browse Collection</Button>
+            <Button onClick={() => navigate('/shop')}>Browse Collection</Button>
           </div>
         )}
 
@@ -649,6 +651,8 @@ export function PaymentPage({ orderNumberParam }: { orderNumberParam: string }) 
                         <img
                           src={screenshotDataUrl}
                           alt="Payment screenshot preview"
+                          width={320}
+                          height={192}
                           loading="lazy"
                           decoding="async"
                           className="w-full max-h-48 object-contain rounded border border-[#E8E8E8]"
